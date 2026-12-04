@@ -274,31 +274,31 @@ export function HoldingsTable({
         </div>
       </div>
 
-      <div className={styles.searchGroup}>
-        <IconSearch className={styles.searchIcon} width={14} height={14} />
-        <input
-          type="search"
-          className={styles.searchInput}
-          placeholder="Search symbol or broker"
-          aria-label="Search holdings by symbol or broker"
-          value={search}
-          onChange={(event) => applySearch(event.target.value)}
-          autoComplete="off"
-          spellCheck={false}
-        />
-        {search && (
-          <button
-            type="button"
-            className={styles.searchClear}
-            onClick={clearSearch}
-            aria-label="Clear search"
-          >
-            <IconClose width={14} height={14} />
-          </button>
-        )}
-      </div>
-
       <div className={styles.toolbar}>
+        <div className={styles.searchGroup}>
+          <IconSearch className={styles.searchIcon} width={14} height={14} />
+          <input
+            type="search"
+            className={styles.searchInput}
+            placeholder="Search symbol or broker"
+            aria-label="Search holdings by symbol or broker"
+            value={search}
+            onChange={(event) => applySearch(event.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+          />
+          {search && (
+            <button
+              type="button"
+              className={styles.searchClear}
+              onClick={clearSearch}
+              aria-label="Clear search"
+            >
+              <IconClose width={14} height={14} />
+            </button>
+          )}
+        </div>
+
         <div className={styles.filters} role="group" aria-label="Filter holdings">
           {FILTER_OPTIONS.map((option) => {
             const active = option.value === filter;

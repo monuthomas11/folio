@@ -48,7 +48,7 @@
 
 .toolbar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
@@ -56,7 +56,11 @@
 
 .filters {
   display: flex;
-  flex-wrap: wrap;
+  flex: 1;
+  justify-content: center;
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow-x: auto;
   gap: var(--space-2);
 }
 
@@ -120,6 +124,7 @@
 
 .sortGroup {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: var(--space-2);
 }
@@ -184,8 +189,8 @@
   position: relative;
   display: flex;
   align-items: center;
-  width: 100%;
-  max-width: 320px;
+  flex: 0 1 320px;
+  min-width: 180px;
 }
 
 .searchIcon {
@@ -656,7 +661,9 @@
   }
 
   .searchGroup {
+    width: 100%;
     max-width: none;
+    flex: none;
   }
 
   .searchInput {
