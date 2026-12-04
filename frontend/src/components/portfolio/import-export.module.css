@@ -1,8 +1,10 @@
 .wrap {
+  position: relative;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: flex-end;
   gap: 6px;
+  width: max-content;
 }
 
 .actions {
@@ -18,23 +20,50 @@
   margin: 0;
   font-size: var(--text-2xs);
   color: var(--gain);
+  text-align: right;
 }
 
 .resultError {
   margin: 0;
   font-size: var(--text-2xs);
   color: var(--loss);
+  text-align: right;
 }
 
 .hint {
-  margin: 0;
+  position: absolute;
+  top: 100%;
+  right: 0;
+  margin: var(--space-1) 0 0;
+  width: max-content;
+  max-width: min(30rem, 56vw);
   font-size: var(--text-2xs);
   color: var(--muted);
+  text-align: right;
+}
+
+@media (max-width: 900px) {
+  .wrap {
+    width: 100%;
+  }
+
+  .hint {
+    position: static;
+    width: auto;
+    max-width: none;
+    margin: 0;
+    text-align: left;
+  }
 }
 
 @media (max-width: 480px) {
   .wrap {
-    width: 100%;
+    align-items: stretch;
+  }
+
+  .result,
+  .resultError {
+    text-align: left;
   }
 
   .actions {

@@ -23,11 +23,15 @@ export function RealizedTrades({ summary, exits }: RealizedTradesProps) {
         aria-controls="realized-trades-details"
         onClick={() => setIsExpanded((expanded) => !expanded)}
       >
-        <span className={styles.summaryLabel}>Realized P/L</span>
-        <span className={`${styles.chevron} ${isExpanded ? styles.chevronExpanded : ""}`} aria-hidden />
-        <strong className={styles.summaryValue}>{formatSignedINR(summary.realizedPnl)}</strong>
+        <span className={styles.summaryIdentity}>
+          <span className={styles.summaryLabel}>Realized P/L</span>
+          <strong className={styles.summaryValue}>{formatSignedINR(summary.realizedPnl)}</strong>
+        </span>
         <span className={styles.summaryReturn}>{formatSigned(summary.realizedPnlPct)} return</span>
-        <span className={styles.summaryHint}>{isExpanded ? "Hide details" : "View details"}</span>
+        <span className={styles.summaryToggle}>
+          <span className={styles.summaryHint}>{isExpanded ? "Hide details" : "View details"}</span>
+          <span className={`${styles.chevron} ${isExpanded ? styles.chevronExpanded : ""}`} aria-hidden />
+        </span>
       </button>
 
       <div

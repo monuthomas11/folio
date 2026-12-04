@@ -1,24 +1,13 @@
 .pageHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-8);
   margin-bottom: var(--space-6);
 }
 
-.overline {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-size: var(--text-2xs);
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--muted);
-  margin-bottom: var(--space-2);
-}
-
-.overlineDot {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-full);
-  background: var(--primary);
+.pageHeading {
+  min-width: 0;
 }
 
 .pageTitle {
@@ -36,13 +25,22 @@
   color: var(--muted);
 }
 
+.pageActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.pageActions form {
+  width: min(48rem, 100%);
+}
+
 .tableSection {
   display: flex;
   flex-direction: column;
-}
-
-.transferBar {
-  margin-bottom: var(--space-6);
 }
 
 .skeletonBlock {
@@ -86,4 +84,26 @@
   cursor: pointer;
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+@media (max-width: 900px) {
+  .pageHeader {
+    flex-direction: column;
+    gap: var(--space-5);
+  }
+
+  .pageActions {
+    justify-content: flex-start;
+    width: 100%;
+  }
+
+  .pageActions form {
+    width: 100%;
+  }
+}
+
+@media (max-width: 760px) {
+  .pageHeader {
+    margin-bottom: var(--space-5);
+  }
 }

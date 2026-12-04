@@ -628,6 +628,18 @@
   justify-content: flex-end;
 }
 
+@media (min-width: 761px) and (max-width: 1440px) {
+  .toolbar {
+    flex-wrap: wrap;
+  }
+
+  .filters {
+    order: 3;
+    flex-basis: 100%;
+    justify-content: flex-start;
+  }
+}
+
 @media (max-width: 760px) {
   .desktop {
     display: none;

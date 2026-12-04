@@ -1,16 +1,13 @@
 .section {
-  margin-bottom: var(--space-6);
+  margin: 0 0 var(--space-6);
 }
 
 .summaryCard {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  grid-template-areas:
-    "label chevron"
-    "value return"
-    "hint hint";
-  width: min(100%, 22rem);
-  gap: var(--space-2) var(--space-4);
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  width: 100%;
+  min-height: 76px;
   padding: var(--space-4) var(--space-5);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -30,8 +27,14 @@
   transform: translateY(-1px);
 }
 
+.summaryIdentity {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
 .summaryLabel {
-  grid-area: label;
   color: var(--muted);
   font-size: var(--text-2xs);
   font-weight: 600;
@@ -40,7 +43,6 @@
 }
 
 .summaryValue {
-  grid-area: value;
   font-size: var(--text-xl);
   font-weight: 700;
   letter-spacing: -0.02em;
@@ -58,33 +60,40 @@
 }
 
 .summaryReturn {
-  grid-area: return;
-  align-self: end;
-  padding-bottom: 1px;
+  margin-left: auto;
   font-size: var(--text-sm);
   font-weight: 600;
   white-space: nowrap;
 }
 
-.summaryHint {
-  grid-area: hint;
+.summaryToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
   color: var(--muted);
+}
+
+.summaryCard:hover .summaryToggle {
+  color: var(--ink);
+}
+
+.summaryHint {
   font-size: var(--text-xs);
+  white-space: nowrap;
 }
 
 .chevron {
-  grid-area: chevron;
   width: 8px;
   height: 8px;
-  margin: 2px 2px 0 0;
-  border-right: 1.5px solid var(--muted);
-  border-bottom: 1.5px solid var(--muted);
+  margin-top: -3px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
   transform: rotate(45deg);
   transition: transform var(--duration-fast) var(--ease-out-expo);
 }
 
 .chevronExpanded {
-  margin-top: 6px;
+  margin-top: 3px;
   transform: rotate(225deg);
 }
 
@@ -184,7 +193,21 @@
 
 @media (max-width: 640px) {
   .summaryCard {
-    width: 100%;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    padding: var(--space-4);
+  }
+
+  .summaryIdentity {
+    flex: 1 1 100%;
+  }
+
+  .summaryReturn {
+    margin-left: 0;
+  }
+
+  .summaryToggle {
+    margin-left: auto;
   }
 
   .detailsPanel {

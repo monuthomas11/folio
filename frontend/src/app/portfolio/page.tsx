@@ -167,17 +167,20 @@ export default function PortfolioPage() {
   return (
     <AppShell activeAlertCount={activeAlerts}>
       <header className={styles.pageHeader}>
-        <div>
-          <div className={styles.overline}>
-            <span className={styles.overlineDot} aria-hidden />
-            Holdings
-          </div>
+        <div className={styles.pageHeading}>
           <h1 className={styles.pageTitle}>Portfolio</h1>
           <p className={styles.pageSubtitle}>Your holdings, prices, and levels</p>
         </div>
-      </header>
 
-      {summary && <RealizedTrades summary={summary} exits={realizedExits} />}
+        <div className={styles.pageActions}>
+          <AddHoldingForm onAdded={handleAdded} />
+          <ImportExport
+            disabled={holdings.length === 0}
+            onImported={load}
+            onError={(message) => setError(message)}
+          />
+        </div>
+      </header>
 
       {error && (
         <div className={styles.error} role="alert">
@@ -188,15 +191,7 @@ export default function PortfolioPage() {
         </div>
       )}
 
-      <AddHoldingForm onAdded={handleAdded} />
-
-      <div className={styles.transferBar}>
-        <ImportExport
-          disabled={holdings.length === 0}
-          onImported={load}
-          onError={(message) => setError(message)}
-        />
-      </div>
+      {summary && <RealizedTrades summary={summary} exits={realizedExits} />}
 
       <section className={styles.tableSection}>
         {loading ? (
