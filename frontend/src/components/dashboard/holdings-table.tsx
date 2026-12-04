@@ -14,7 +14,7 @@ import {
 } from "@/lib/format";
 import { StatusPill } from "@/components/ui/status-pill";
 import { Button } from "@/components/ui/button";
-import { IconCheck, IconPencil, IconRefresh, IconTrash } from "@/components/icons";
+import { IconCheck, IconClose, IconPencil, IconRefresh, IconSearch, IconTrash } from "@/components/icons";
 import { HoldingInlineEdit } from "./holding-inline-edit";
 import styles from "./holdings-table.module.css";
 
@@ -74,6 +74,14 @@ const FILTER_MATCHERS: Record<HoldingFilter, (row: TableRow) => boolean> = {
   "sl-hit": (row) => row.stats.status === "sl-hit",
   "target-hit": (row) => row.stats.status === "target-hit",
 };
+
+function matchesSearch(row: TableRow, query: string): boolean {
+  if (!query) return true;
+  return (
+    row.holding.symbol.toLowerCase().includes(query) ||
+    (row.holding.broker ?? "").toLowerCase().includes(query)
+  );
+}
 
 const SORT_OPTIONS: { key: SortKey; label: string; defaultDir: SortDir }[] = [
   { key: "entryDate", label: "Entry date", defaultDir: "desc" },
@@ -178,26 +186,33 @@ export function HoldingsTable({
   aiRatings,
 }: HoldingsTableProps) {
   const [filter, setFilter] = useState<HoldingFilter>("all");
+  const [search, setSearch] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("entryDate");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
   const [page, setPage] = useState(1);
+  const query = search.trim().toLowerCase();
 
   const rows = useMemo(
     () => holdings.map((holding) => ({ holding, stats: holdingStats(holding) })),
     [holdings],
   );
 
+  const searched = useMemo(
+    () => rows.filter((row) => matchesSearch(row, query)),
+    [rows, query],
+  );
+
   const filterCounts = useMemo(() => {
     const counts = {} as Record<HoldingFilter, number>;
     for (const option of FILTER_OPTIONS) {
-      counts[option.value] = rows.filter(FILTER_MATCHERS[option.value]).length;
+      counts[option.value] = searched.filter(FILTER_MATCHERS[option.value]).length;
     }
     return counts;
-  }, [rows]);
+  }, [searched]);
 
   const visible = useMemo(
-    () => sortRows(rows.filter(FILTER_MATCHERS[filter]), sortKey, sortDir),
-    [rows, filter, sortKey, sortDir],
+    () => sortRows(searched.filter(FILTER_MATCHERS[filter]), sortKey, sortDir),
+    [searched, filter, sortKey, sortDir],
   );
 
   const pageCount = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
@@ -208,6 +223,16 @@ export function HoldingsTable({
 
   const applyFilter = (value: HoldingFilter) => {
     setFilter(value);
+    setPage(1);
+  };
+
+  const applySearch = (value: string) => {
+    setSearch(value);
+    setPage(1);
+  };
+
+  const clearSearch = () => {
+    setSearch("");
     setPage(1);
   };
 
@@ -242,11 +267,35 @@ export function HoldingsTable({
             </span>
           )}
           <span className={styles.rowCount} aria-live="polite">
-            {filter === "all"
+            {query === "" && filter === "all"
               ? `${holdings.length} ${holdings.length === 1 ? "position" : "positions"}`
               : `${visible.length} of ${holdings.length}`}
           </span>
         </div>
+      </div>
+
+      <div className={styles.searchGroup}>
+        <IconSearch className={styles.searchIcon} width={14} height={14} />
+        <input
+          type="search"
+          className={styles.searchInput}
+          placeholder="Search symbol or broker"
+          aria-label="Search holdings by symbol or broker"
+          value={search}
+          onChange={(event) => applySearch(event.target.value)}
+          autoComplete="off"
+          spellCheck={false}
+        />
+        {search && (
+          <button
+            type="button"
+            className={styles.searchClear}
+            onClick={clearSearch}
+            aria-label="Clear search"
+          >
+            <IconClose width={14} height={14} />
+          </button>
+        )}
       </div>
 
       <div className={styles.toolbar}>
@@ -303,11 +352,24 @@ export function HoldingsTable({
       {pageRows.length === 0 ? (
         <div className={styles.empty}>
           <p className={styles.emptyText}>
-            No holdings match the “{activeFilter?.label}” filter.
+            {query
+              ? `No holdings match “${search.trim()}”.`
+              : `No holdings match the “${activeFilter?.label}” filter.`}
           </p>
-          <Button variant="secondary" size="sm" onClick={() => applyFilter("all")}>
-            Show all holdings
-          </Button>
+          {(query || filter !== "all") && (
+            <div className={styles.emptyActions}>
+              {query && (
+                <Button variant="secondary" size="sm" onClick={clearSearch}>
+                  Clear search
+                </Button>
+              )}
+              {filter !== "all" && (
+                <Button variant="secondary" size="sm" onClick={() => applyFilter("all")}>
+                  Show all holdings
+                </Button>
+              )}
+            </div>
+          )}
         </div>
       ) : (
         <>
