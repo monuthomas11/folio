@@ -57,26 +57,19 @@ def _run(agent, extra=None):
     return asyncio.run(provider.generate_json("system", prompt))
 
 
-def test_mock_fundamental_schema():
-    out = _run("fundamental")
-    assert "fundamental_score" in out
-    assert "business_quality_score" in out
-    assert "valuation_regime" in out
-    assert isinstance(out["strengths"], list)
-
-
-def test_mock_technical_schema():
-    out = _run("technical")
-    assert "technical_score" in out
-    assert out["entry_quality"] in ("GOOD_ENTRY", "WAIT", "POOR_ENTRY")
-    assert isinstance(out["support_levels"], list)
-
-
-def test_mock_portfolio_schema():
-    out = _run("portfolio")
-    assert "portfolio_fit_score" in out
-    assert "concentration_flags" in out
-    assert isinstance(out["concentration_flags"], list)
+def test_mock_stock_schema():
+    out = _run("stock")
+    assert "fundamental_score" in out["fundamental"]
+    assert "business_quality_score" in out["fundamental"]
+    assert "valuation_regime" in out["fundamental"]
+    assert isinstance(out["fundamental"]["strengths"], list)
+    assert "technical_score" in out["technical"]
+    assert out["technical"]["entry_quality"] in ("GOOD_ENTRY", "WAIT", "POOR_ENTRY")
+    assert isinstance(out["technical"]["support_levels"], list)
+    assert "portfolio_fit_score" in out["portfolio"]
+    assert isinstance(out["portfolio"]["concentration_flags"], list)
+    assert out["committee"]["rating"] in ("BUY", "HOLD", "REDUCE", "EXIT")
+    assert "bull_case" in out["committee"]
 
 
 def test_mock_committee_holding_schema():

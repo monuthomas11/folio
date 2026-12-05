@@ -7,9 +7,7 @@ PROMPTS_DIR = Path(__file__).resolve().parent.parent.parent / "prompts"
 PROMPT_VERSION = "v1"
 
 _PROMPT_FILES = {
-    "fundamental": "fundamental_analyst_v1.md",
-    "technical": "technical_analyst_v1.md",
-    "portfolio": "portfolio_analyst_v1.md",
+    "stock": "stock_analysis_v1.md",
     "committee": "final_investment_committee_v1.md",
 }
 

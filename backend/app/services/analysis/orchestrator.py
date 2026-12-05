@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ... import models
+from ...config import settings
 from ..fundamentals.base import FundamentalsProvider, FundamentalsSnapshot
 from ..fundamentals.yfinance_provider import YFinanceFundamentalsProvider
 from ..llm.base import LLMProvider, LLMProviderError
@@ -19,6 +21,7 @@ from .evidence import build_evidence_pack
 from .prompts import get_system_prompt, render_agent_prompt
 
 TERMINAL_STATUSES = {"COMPLETED", "PARTIAL_COMPLETION", "FAILED"}
+ACTIVE_STATUSES = ("CREATED", "RUNNING")
 
 MARKET_DATA: MarketDataProvider = YFinanceMarketDataProvider()
 FUNDAMENTALS: FundamentalsProvider = YFinanceFundamentalsProvider()
@@ -48,6 +51,15 @@ class StageError(Exception):
     pass
 
 
+class RunCancelled(Exception):
+    pass
+
+
+def _ensure_active(run: models.AnalysisRun | None) -> None:
+    if run is None or run.status not in ACTIVE_STATUSES:
+        raise RunCancelled()
+
+
 class _RunContext:
     def __init__(
         self,
@@ -69,7 +81,7 @@ class _RunContext:
 
     def set_stage(self, stage: str) -> None:
         def _apply(session: Session, run: models.AnalysisRun) -> None:
-            run.status = "RUNNING"
+            _ensure_active(run)
             run.stage = stage
 
         self._with_run(_apply)
@@ -93,9 +105,14 @@ class _RunContext:
             raise StageError(f"{agent} agent failed: {exc}") from exc
 
 
-def _gather_symbol_data(
-    symbol: str,
-) -> tuple[list[OHLCV], FundamentalsSnapshot | None]:
+_SymbolData = tuple[float | None, list[OHLCV], FundamentalsSnapshot | None]
+
+
+def _fetch_symbol_data(symbol: str) -> _SymbolData:
+    try:
+        ltp = MARKET_DATA.get_ltp(symbol)
+    except Exception:
+        ltp = None
     try:
         bars = MARKET_DATA.get_ohlcv(symbol)
     except Exception:
@@ -104,17 +121,24 @@ def _gather_symbol_data(
         fund = FUNDAMENTALS.get_snapshot(symbol)
     except Exception:
         fund = None
-    return bars, fund
+    return ltp, bars, fund
 
 
-async def _refresh_holding_ltp(session: Session, holding: models.Holding) -> None:
-    try:
-        ltp = await asyncio.to_thread(MARKET_DATA.get_ltp, holding.symbol)
-    except Exception:
+async def _fetch_symbols(symbols: list[str]) -> dict[str, _SymbolData]:
+    semaphore = asyncio.Semaphore(settings.analysis_workers)
+
+    async def _fetch(symbol: str) -> tuple[str, _SymbolData]:
+        async with semaphore:
+            return symbol, await asyncio.to_thread(_fetch_symbol_data, symbol)
+
+    return dict(await asyncio.gather(*(_fetch(symbol) for symbol in symbols)))
+
+
+def _apply_ltp(holding: models.Holding, ltp: float | None) -> None:
+    if ltp is None:
         return
     holding.current_ltp = ltp
     holding.last_updated = _now()
-    session.commit()
 
 
 def _persist_recommendation(
@@ -225,41 +249,26 @@ async def _analyze_single_holding(
     holding: models.Holding,
     holdings: list[models.Holding],
     profile: models.InvestmentProfile,
+    data: _SymbolData,
+    on_stage: Callable[[str], None],
 ) -> models.Recommendation:
-    ctx.set_stage("FETCHING_MARKET_DATA")
-    await _refresh_holding_ltp(session, holding)
-    bars, fund = await asyncio.to_thread(_gather_symbol_data, holding.symbol)
-
-    ctx.set_stage("PROCESSING_TECHNICALS")
+    _, bars, fund = data
+    on_stage("PROCESSING_TECHNICALS")
     tech = build_technical_snapshot(holding.symbol, bars)
 
-    ctx.set_stage("BUILDING_EVIDENCE")
+    on_stage("BUILDING_EVIDENCE")
     pack, builder, quality = build_evidence_pack(holding, holdings, tech, fund, profile)
     gates = quality.gates
     quality_grade = quality.grade
     pack_with_quality = dict(pack)
     pack_with_quality["evidence_pack_quality_grade"] = quality_grade
 
-    ctx.set_stage("ANALYZING_STOCK")
-    fundamental_out = await ctx.run_agent("fundamental", pack_with_quality)
-    technical_out = await ctx.run_agent("technical", pack_with_quality)
+    on_stage("ANALYZING_STOCK")
+    stock_out = await ctx.run_agent("stock", pack_with_quality)
 
-    ctx.set_stage("PORTFOLIO_CONTEXT")
-    portfolio_out = await ctx.run_agent("portfolio", pack_with_quality)
-
-    ctx.set_stage("FINAL_RECONCILIATION")
-    committee_out = await ctx.run_agent(
-        "committee",
-        pack_with_quality,
-        extra={
-            "mode": "holding",
-            "agent_outputs": {
-                "fundamental": fundamental_out,
-                "technical": technical_out,
-                "portfolio": portfolio_out,
-            },
-        },
-    )
+    committee_out = stock_out.get("committee")
+    if not isinstance(committee_out, dict):
+        raise StageError("stock agent returned no committee decision")
 
     rating = str(committee_out.get("rating") or "HOLD").upper()
     if rating not in FUNDAMENTAL_RATING_GROUPS:
@@ -277,6 +286,7 @@ async def _analyze_single_holding(
     committee_out["_data_quality"] = quality_grade
     committee_out["_quality_flags"] = gates
 
+    on_stage("FINAL_RECONCILIATION")
     now = _now().isoformat()
     return _persist_recommendation(
         session,
@@ -326,7 +336,7 @@ async def run_holding_analysis(
 
     with session_factory() as session:
         run = session.get(models.AnalysisRun, run_id)
-        if run is None:
+        if run is None or run.status not in ACTIVE_STATUSES:
             return
         if run.kind != "holding":
             run.status = "FAILED"
@@ -359,8 +369,16 @@ async def run_holding_analysis(
                     select(models.Holding).where(models.Holding.user_id == run.user_id)
                 ).all()
             )
-            await _analyze_single_holding(ctx, session, run, holding, holdings, profile)
+            ctx.set_stage("FETCHING_MARKET_DATA")
+            data = await asyncio.to_thread(_fetch_symbol_data, holding.symbol)
+            _apply_ltp(holding, data[0])
+            session.commit()
+            await _analyze_single_holding(
+                ctx, session, run, holding, holdings, profile, data, ctx.set_stage
+            )
         ctx.finish("COMPLETED")
+    except RunCancelled:
+        return
     except StageError as exc:
         ctx.finish("FAILED", str(exc))
     except Exception as exc:
@@ -386,7 +404,7 @@ async def run_portfolio_analysis(
 
     with session_factory() as session:
         run = session.get(models.AnalysisRun, run_id)
-        if run is None:
+        if run is None or run.status not in ACTIVE_STATUSES:
             return
         if run.kind != "portfolio":
             run.status = "FAILED"
@@ -408,8 +426,6 @@ async def run_portfolio_analysis(
         run.started_at = _now()
         session.commit()
 
-    errors: list[str] = []
-    rating_map: dict[str, dict] = {}
     try:
         with session_factory() as session:
             run = session.get(models.AnalysisRun, run_id)
@@ -419,18 +435,16 @@ async def run_portfolio_analysis(
                 ).all()
             )
             profile = _get_or_create_profile(session, run.user_id)
+            ctx.set_stage("FETCHING_MARKET_DATA")
+            data = await _fetch_symbols([holding.symbol for holding in holdings])
             for holding in holdings:
-                try:
-                    rec = await _analyze_single_holding(
-                        ctx, session, run, holding, holdings, profile
-                    )
-                    rating_map[holding.symbol] = {
-                        "rating": rec.rating,
-                        "action": rec.action,
-                        "confidence": rec.confidence,
-                    }
-                except Exception as exc:
-                    errors.append(f"{holding.symbol}: {exc}")
+                _apply_ltp(holding, data[holding.symbol][0])
+            session.commit()
+
+            ctx.set_stage(f"ANALYZING_STOCK 0/{len(holdings)}")
+            rating_map, errors = await _analyze_holdings(
+                ctx, session_factory, holdings, data, profile
+            )
 
             ctx.set_stage("FINAL_RECONCILIATION")
             portfolio_pack, portfolio_quality = _build_portfolio_pack(
@@ -465,6 +479,8 @@ async def run_portfolio_analysis(
                     "note": "LTP and fundamentals observed via yfinance at generation time.",
                 },
             )
+    except RunCancelled:
+        return
     except Exception as exc:
         ctx.finish("FAILED", f"Portfolio analysis failed: {exc}")
         return
@@ -473,6 +489,63 @@ async def run_portfolio_analysis(
         ctx.finish("PARTIAL_COMPLETION", "; ".join(errors)[:2000])
     else:
         ctx.finish("COMPLETED")
+
+
+async def _analyze_holdings(
+    ctx: _RunContext,
+    session_factory,
+    holdings: list[models.Holding],
+    data: dict[str, _SymbolData],
+    profile: models.InvestmentProfile,
+) -> tuple[dict[str, dict], list[str]]:
+    semaphore = asyncio.Semaphore(settings.analysis_workers)
+    rating_map: dict[str, dict] = {}
+    errors: list[str] = []
+    done = 0
+    cancelled = False
+
+    def report_progress() -> None:
+        ctx.set_stage(f"ANALYZING_STOCK {done}/{len(holdings)}")
+
+    async def _analyze(holding: models.Holding) -> None:
+        nonlocal done, cancelled
+        async with semaphore:
+            if cancelled:
+                return
+            try:
+                with session_factory() as session:
+                    rec = await _analyze_single_holding(
+                        ctx,
+                        session,
+                        session.get(models.AnalysisRun, ctx.run_id),
+                        session.get(models.Holding, holding.id),
+                        holdings,
+                        profile,
+                        data[holding.symbol],
+                        lambda _stage: report_progress(),
+                    )
+                    verdict = {
+                        "rating": rec.rating,
+                        "action": rec.action,
+                        "confidence": rec.confidence,
+                    }
+            except RunCancelled:
+                cancelled = True
+                return
+            except Exception as exc:
+                errors.append(f"{holding.symbol}: {exc}")
+                return
+            rating_map[holding.symbol] = verdict
+            done += 1
+            try:
+                report_progress()
+            except RunCancelled:
+                cancelled = True
+
+    await asyncio.gather(*(_analyze(holding) for holding in holdings))
+    if cancelled:
+        raise RunCancelled()
+    return rating_map, errors
 
 
 def _build_portfolio_pack(

@@ -67,12 +67,8 @@ class MockProvider(LLMProvider):
         json_mode: bool = True,
     ) -> str:
         full = f"{system}\n{user}"
-        if "<<AGENT:fundamental>>" in full:
-            payload = self._fundamental(full)
-        elif "<<AGENT:technical>>" in full:
-            payload = self._technical(full)
-        elif "<<AGENT:portfolio>>" in full:
-            payload = self._portfolio(full)
+        if "<<AGENT:stock>>" in full:
+            payload = self._stock(full)
         elif "<<AGENT:committee>>" in full:
             payload = self._committee(full)
         elif "<<AGENT:chat>>" in full:
@@ -80,6 +76,15 @@ class MockProvider(LLMProvider):
         else:
             payload = {"summary": "Mock provider: unknown agent marker."}
         return json.dumps(payload)
+
+    def _stock(self, text: str) -> dict[str, Any]:
+        analysts = {
+            "fundamental": self._fundamental(text),
+            "technical": self._technical(text),
+            "portfolio": self._portfolio(text),
+        }
+        committee_text = text + "\n" + json.dumps(analysts)
+        return {**analysts, "committee": self._committee_holding(committee_text)}
 
     def _fundamental(self, text: str) -> dict[str, Any]:
         flags = _flags_present(text)

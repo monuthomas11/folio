@@ -1,3 +1,5 @@
+import asyncio
+import threading
 import time
 import uuid
 from datetime import date, timedelta
@@ -271,3 +273,155 @@ def test_profile_defaults_and_update(client):
     assert body["riskTolerance"] == "High"
     assert body["maxSingleStockWeight"] == 20.0
     assert body["investmentStyle"] == "Moderate"
+
+
+class RecordingMarketData(FakeMarketData):
+    def __init__(self, events):
+        self.events = events
+
+    def get_ltp(self, symbol: str) -> float:
+        self.events.append(("ltp", symbol))
+        return 110.0
+
+    def get_ohlcv(self, symbol: str, period: str = "1y") -> list[OHLCV]:
+        self.events.append(("ohlcv", symbol))
+        return super().get_ohlcv(symbol, period)
+
+
+class RecordingProvider:
+    provider_id = "mock"
+    model_name = "recording"
+
+    def __init__(self, events=None):
+        self.events = events
+
+    async def generate_json(self, system, user, temperature=0.2, max_tokens=2048):
+        if self.events is not None:
+            self.events.append(("llm", None))
+        decision = {"rating": "HOLD", "summary": "Recorded"}
+        if "<<AGENT:stock>>" in user:
+            return {"committee": decision}
+        return decision
+
+
+class GatedProvider(RecordingProvider):
+    def __init__(self):
+        super().__init__()
+        self.calls = 0
+        self.gate = threading.Event()
+
+    async def generate_json(self, system, user, temperature=0.2, max_tokens=2048):
+        self.calls += 1
+        await asyncio.to_thread(self.gate.wait, 10)
+        return await super().generate_json(system, user, temperature, max_tokens)
+
+
+def _wait_until(predicate, timeout=5.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def test_portfolio_run_fetches_market_data_before_analysis(client, monkeypatch):
+    events: list[tuple[str, str | None]] = []
+    monkeypatch.setattr(orchestrator, "MARKET_DATA", RecordingMarketData(events))
+    monkeypatch.setattr(orchestrator, "PROVIDER_FACTORY", lambda: RecordingProvider(events))
+
+    token = _register(client)
+    headers = auth_headers(token)
+    for symbol in ("RELIANCE", "TCS", "INFY"):
+        _add_holding(client, headers, symbol=symbol)
+
+    r = client.post("/analysis/portfolio", headers=headers)
+    assert r.status_code == 202
+    run = _poll_run(client, headers, r.json()["runId"])
+    assert run["status"] == "COMPLETED"
+
+    first_llm = next(i for i, event in enumerate(events) if event[0] == "llm")
+    fetched = [symbol for kind, symbol in events[:first_llm] if kind == "ohlcv"]
+    assert sorted(fetched) == ["INFY", "RELIANCE", "TCS"]
+
+
+def test_portfolio_run_makes_one_llm_call_per_stock(client, monkeypatch):
+    events: list[tuple[str, str | None]] = []
+    monkeypatch.setattr(orchestrator, "PROVIDER_FACTORY", lambda: RecordingProvider(events))
+
+    token = _register(client)
+    headers = auth_headers(token)
+    for symbol in ("RELIANCE", "TCS", "INFY"):
+        _add_holding(client, headers, symbol=symbol)
+
+    r = client.post("/analysis/portfolio", headers=headers)
+    assert r.status_code == 202
+    run = _poll_run(client, headers, r.json()["runId"])
+    assert run["status"] == "COMPLETED"
+
+    assert [kind for kind, _ in events] == ["llm"] * 4
+
+
+def test_portfolio_run_reports_stock_progress(client, monkeypatch):
+    stages: list[str] = []
+    original = orchestrator._RunContext.set_stage
+
+    def recording(self, stage):
+        stages.append(stage)
+        return original(self, stage)
+
+    monkeypatch.setattr(orchestrator._RunContext, "set_stage", recording)
+    monkeypatch.setattr(orchestrator, "PROVIDER_FACTORY", RecordingProvider)
+
+    token = _register(client)
+    headers = auth_headers(token)
+    _add_holding(client, headers, symbol="RELIANCE")
+    _add_holding(client, headers, symbol="TCS")
+
+    r = client.post("/analysis/portfolio", headers=headers)
+    assert r.status_code == 202
+    run = _poll_run(client, headers, r.json()["runId"])
+    assert run["status"] in ("COMPLETED", "PARTIAL_COMPLETION")
+
+    assert stages.index("FETCHING_MARKET_DATA") < stages.index("ANALYZING_STOCK 0/2")
+    assert "ANALYZING_STOCK 1/2" in stages
+    assert "ANALYZING_STOCK 2/2" in stages
+
+
+def test_cancelled_portfolio_run_stops_and_stays_cancelled(client, monkeypatch):
+    provider = GatedProvider()
+    monkeypatch.setattr(orchestrator, "PROVIDER_FACTORY", lambda: provider)
+
+    token = _register(client)
+    headers = auth_headers(token)
+    _add_holding(client, headers, symbol="RELIANCE")
+    _add_holding(client, headers, symbol="TCS")
+
+    outcome: dict[str, object] = {}
+
+    def cancel_once_running():
+        try:
+            if not _wait_until(lambda: provider.calls >= 1):
+                raise AssertionError("analysis never reached the LLM calls")
+            r = client.post("/analysis/active/cancel", headers=headers)
+            outcome["cancel"] = (r.status_code, r.json())
+        except Exception as exc:
+            outcome["error"] = exc
+        finally:
+            provider.gate.set()
+
+    canceller = threading.Thread(target=cancel_once_running)
+    canceller.start()
+    try:
+        r = client.post("/analysis/portfolio", headers=headers)
+    finally:
+        canceller.join(timeout=15)
+
+    assert "error" not in outcome
+    assert outcome["cancel"][0] == 200 and outcome["cancel"][1] is not None
+    assert r.status_code == 202
+    run = client.get(f"/analysis/{r.json()['runId']}", headers=headers).json()
+    assert run["status"] == "FAILED"
+    assert run["errorMessage"] == "Cancelled. Please start a new analysis."
+    assert run["recommendationIds"] == []
+    assert provider.calls <= 4

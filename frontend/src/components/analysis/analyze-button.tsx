@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api, pollRun, type RunStatus } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { IconRefresh } from "@/components/icons";
@@ -16,28 +16,24 @@ interface AnalyzeButtonProps {
   onCancelled?: () => void;
 }
 
+const STAGE_LABELS: Record<string, string> = {
+  FETCHING_MARKET_DATA: "Fetching market data…",
+  FETCHING_FUNDAMENTALS: "Fetching fundamentals…",
+  PROCESSING_TECHNICALS: "Computing technicals…",
+  BUILDING_EVIDENCE: "Building evidence pack…",
+  ANALYZING_STOCK: "Running stock analysis…",
+  PORTFOLIO_CONTEXT: "Checking portfolio context…",
+  FINAL_RECONCILIATION: "Final reconciliation…",
+};
+
 function stageLabel(stage: string | null): string {
-  const labels: Record<string, string> = {
-    FETCHING_MARKET_DATA: "Fetching market data…",
-    FETCHING_FUNDAMENTALS: "Fetching fundamentals…",
-    PROCESSING_TECHNICALS: "Computing technicals…",
-    BUILDING_EVIDENCE: "Building evidence pack…",
-    ANALYZING_STOCK: "Running stock analysis…",
-    PORTFOLIO_CONTEXT: "Checking portfolio context…",
-    FINAL_RECONCILIATION: "Final reconciliation…",
-  };
-  return labels[stage ?? ""] ?? "Analyzing…";
+  const match = /^([A-Z_]+) (\d+)\/(\d+)$/.exec(stage ?? "");
+  const label = STAGE_LABELS[match ? match[1] : (stage ?? "")] ?? "Analyzing…";
+  return match ? `${label} (${match[2]} of ${match[3]})` : label;
 }
 
-function stuckAge(createdAt: string): string {
-  const diffMs = Date.now() - new Date(createdAt).getTime();
-  if (!Number.isFinite(diffMs) || diffMs < 0) return "";
-  const mins = Math.floor(diffMs / 60000);
-  if (mins < 1) return "just now";
-  if (mins < 60) return `${mins}m ago`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h ${mins % 60}m ago`;
-  return `${Math.floor(hours / 24)}d ago`;
+function isActive(run: AnalysisRun | null | undefined): run is AnalysisRun {
+  return !!run && (run.status === "CREATED" || run.status === "RUNNING");
 }
 
 function isAlreadyInProgress(err: unknown): boolean {
@@ -58,55 +54,82 @@ export function AnalyzeButton({
 }: AnalyzeButtonProps) {
   const [running, setRunning] = useState(false);
   const [status, setStatus] = useState<RunStatus | null>(null);
-  const [stuck, setStuck] = useState<AnalysisRun | null>(null);
-  const [checkingStuck, setCheckingStuck] = useState(false);
+  const [checkingActive, setCheckingActive] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const busy = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
+  const callbacks = useRef({ onComplete, onError, onCancelled });
+
+  useEffect(() => {
+    callbacks.current = { onComplete, onError, onCancelled };
+  });
+
+  const follow = useCallback(async (runId: string, controller: AbortController) => {
+    setRunning(true);
+    try {
+      const detail = await pollRun(runId, setStatus, 1800000, 2000, controller.signal);
+      if (controller.signal.aborted) {
+        callbacks.current.onCancelled?.();
+        return;
+      }
+      if (detail.status === "FAILED") {
+        callbacks.current.onError?.(detail.errorMessage ?? "Analysis failed.");
+      } else {
+        callbacks.current.onComplete(detail);
+      }
+    } catch (err) {
+      if (controller.signal.aborted) {
+        callbacks.current.onCancelled?.();
+        return;
+      }
+      callbacks.current.onError?.(
+        err instanceof Error ? err.message : "Analysis failed to start.",
+      );
+    } finally {
+      if (abortRef.current === controller) {
+        busy.current = false;
+        abortRef.current = null;
+        setRunning(false);
+        setStatus(null);
+      }
+    }
+  }, []);
 
   useEffect(() => {
     let mounted = true;
-    const check = async () => {
-      setCheckingStuck(true);
+    const controller = new AbortController();
+    const resume = async () => {
+      setCheckingActive(true);
       try {
         const active = await api.getActiveRun();
-        if (mounted && active && (active.status === "CREATED" || active.status === "RUNNING")) {
-          setStuck(active);
+        if (mounted && isActive(active)) {
+          busy.current = true;
+          abortRef.current = controller;
+          setStatus({
+            status: active.status,
+            stage: active.stage,
+            errorMessage: active.errorMessage,
+          });
+          await follow(active.id, controller);
         }
       } catch {
         /* ignore: 401 redirects globally, offline shows on next action */
       } finally {
-        if (mounted) setCheckingStuck(false);
+        if (mounted) setCheckingActive(false);
       }
     };
-    void check();
+    void resume();
     return () => {
       mounted = false;
       busy.current = false;
-      abortRef.current?.abort();
+      controller.abort();
     };
-  }, []);
-
-  const refreshStuck = async () => {
-    setCheckingStuck(true);
-    try {
-      const active = await api.getActiveRun();
-      setStuck(
-        active && (active.status === "CREATED" || active.status === "RUNNING") ? active : null,
-      );
-      return active;
-    } catch {
-      return null;
-    } finally {
-      setCheckingStuck(false);
-    }
-  };
+  }, [follow]);
 
   const handleClick = async () => {
     if (busy.current) return;
     busy.current = true;
     setRunning(true);
-    setStuck(null);
     setStatus({ status: "CREATED", stage: null, errorMessage: null });
     const controller = new AbortController();
     abortRef.current = controller;
@@ -115,30 +138,29 @@ export function AnalyzeButton({
         kind === "holding"
           ? await api.startHoldingAnalysis(holdingId!)
           : await api.startPortfolioAnalysis();
-      const detail = await pollRun(started.runId, setStatus, 1800000, 2000, controller.signal);
-      onComplete(detail);
+      await follow(started.runId, controller);
     } catch (err) {
       if (controller.signal.aborted) {
-        onCancelled?.();
+        callbacks.current.onCancelled?.();
         return;
       }
       if (isAlreadyInProgress(err)) {
-        const active = await refreshStuck();
-        onError?.(
-          active
-            ? "An analysis is already in progress for this account. Cancel the stuck run to retry."
-            : err instanceof Error
-              ? err.message
-              : "Analysis failed to start.",
-        );
-        return;
+        const active = await api.getActiveRun().catch(() => null);
+        if (isActive(active)) {
+          await follow(active.id, controller);
+          return;
+        }
       }
-      onError?.(err instanceof Error ? err.message : "Analysis failed to start.");
+      callbacks.current.onError?.(
+        err instanceof Error ? err.message : "Analysis failed to start.",
+      );
     } finally {
       busy.current = false;
-      abortRef.current = null;
-      setRunning(false);
-      setStatus(null);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setRunning(false);
+        setStatus(null);
+      }
     }
   };
 
@@ -154,60 +176,9 @@ export function AnalyzeButton({
     }
   };
 
-  const handleCancelStuck = async () => {
-    setCancelling(true);
-    try {
-      await api.cancelActiveRun();
-      const active = await api.getActiveRun().catch(() => null);
-      if (!active) {
-        setStuck(null);
-        onCancelled?.();
-      } else {
-        setStuck(active);
-        onError?.("The previous run is still active. Try cancelling again.");
-      }
-    } catch (err) {
-      onError?.(err instanceof Error ? err.message : "Could not cancel the stuck analysis.");
-    } finally {
-      setCancelling(false);
-    }
-  };
-
-  if (stuck && !running) {
-    return (
-      <div className={styles.wrap}>
-        <div className={styles.stuck} role="alert">
-          <span className={styles.stuckText}>
-            Analysis stuck ({stageLabel(stuck.stage)} · started {stuckAge(stuck.createdAt)}). Cancel
-            it to run a new analysis.
-          </span>
-          <span className={styles.stuckActions}>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => void handleCancelStuck()}
-              loading={cancelling}
-              disabled={checkingStuck}
-            >
-              Cancel stuck run
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => void refreshStuck()}
-              disabled={cancelling || checkingStuck}
-            >
-              {checkingStuck ? "Checking…" : "Check again"}
-            </Button>
-          </span>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className={styles.wrap}>
-      <Button onClick={() => void handleClick()} disabled={disabled || running || checkingStuck}>
+      <Button onClick={() => void handleClick()} disabled={disabled || running || checkingActive}>
         {running ? <IconRefresh width={15} height={15} /> : null}
         {running ? "Analyzing…" : "Analyze"}
       </Button>
