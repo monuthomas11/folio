@@ -244,20 +244,28 @@ def _float_list(value: object) -> list[float]:
 
 async def _analyze_single_holding(
     ctx: _RunContext,
-    session: Session,
-    run: models.AnalysisRun,
-    holding: models.Holding,
-    holdings: list[models.Holding],
-    profile: models.InvestmentProfile,
+    session_factory,
+    holding_id: uuid.UUID,
     data: _SymbolData,
     on_stage: Callable[[str], None],
-) -> models.Recommendation:
+) -> dict:
     _, bars, fund = data
-    on_stage("PROCESSING_TECHNICALS")
-    tech = build_technical_snapshot(holding.symbol, bars)
 
-    on_stage("BUILDING_EVIDENCE")
-    pack, builder, quality = build_evidence_pack(holding, holdings, tech, fund, profile)
+    with session_factory() as session:
+        run = session.get(models.AnalysisRun, ctx.run_id)
+        profile = _get_or_create_profile(session, run.user_id)
+        holding = session.get(models.Holding, holding_id)
+        holdings = _user_holdings(session, run.user_id)
+
+        on_stage("PROCESSING_TECHNICALS")
+        tech = build_technical_snapshot(holding.symbol, bars)
+
+        on_stage("BUILDING_EVIDENCE")
+        pack, builder, quality = build_evidence_pack(
+            holding, holdings, tech, fund, profile
+        )
+        symbol = holding.symbol
+
     gates = quality.gates
     quality_grade = quality.grade
     pack_with_quality = dict(pack)
@@ -288,21 +296,33 @@ async def _analyze_single_holding(
 
     on_stage("FINAL_RECONCILIATION")
     now = _now().isoformat()
-    return _persist_recommendation(
-        session,
-        run,
-        holding,
-        "holding",
-        holding.symbol,
-        committee_out,
-        gates,
-        {
-            "generated_at": now,
-            "market_data_through": now,
-            "note": "LTP and fundamentals observed via yfinance at generation time.",
-        },
-        [item.model_dump() for item in builder.items],
-        pack.get("position", {}).get("portfolio_weight_pct"),
+    with session_factory() as session:
+        run = session.get(models.AnalysisRun, ctx.run_id)
+        holding = session.get(models.Holding, holding_id)
+        rec = _persist_recommendation(
+            session,
+            run,
+            holding,
+            "holding",
+            symbol,
+            committee_out,
+            gates,
+            {
+                "generated_at": now,
+                "market_data_through": now,
+                "note": "LTP and fundamentals observed via yfinance at generation time.",
+            },
+            [item.model_dump() for item in builder.items],
+            pack.get("position", {}).get("portfolio_weight_pct"),
+        )
+        return {"rating": rec.rating, "action": rec.action, "confidence": rec.confidence}
+
+
+def _user_holdings(session: Session, user_id: uuid.UUID) -> list[models.Holding]:
+    return list(
+        session.scalars(
+            select(models.Holding).where(models.Holding.user_id == user_id)
+        ).all()
     )
 
 
@@ -349,33 +369,23 @@ async def run_holding_analysis(
         if holding is None or holding.user_id != run.user_id:
             ctx.finish("FAILED", "Holding not found for analysis run")
             return
-        profile = _get_or_create_profile(session, run.user_id)
-        holdings = list(
-            session.scalars(
-                select(models.Holding).where(models.Holding.user_id == run.user_id)
-            ).all()
-        )
+        symbol = holding.symbol
         run.status = "RUNNING"
         run.started_at = _now()
         session.commit()
 
     try:
+        ctx.set_stage("FETCHING_MARKET_DATA")
+        data = await asyncio.to_thread(_fetch_symbol_data, symbol)
+
         with session_factory() as session:
-            run = session.get(models.AnalysisRun, run_id)
             holding = session.get(models.Holding, holding_id)
-            profile = _get_or_create_profile(session, run.user_id)
-            holdings = list(
-                session.scalars(
-                    select(models.Holding).where(models.Holding.user_id == run.user_id)
-                ).all()
-            )
-            ctx.set_stage("FETCHING_MARKET_DATA")
-            data = await asyncio.to_thread(_fetch_symbol_data, holding.symbol)
             _apply_ltp(holding, data[0])
             session.commit()
-            await _analyze_single_holding(
-                ctx, session, run, holding, holdings, profile, data, ctx.set_stage
-            )
+
+        await _analyze_single_holding(
+            ctx, session_factory, holding_id, data, ctx.set_stage
+        )
         ctx.finish("COMPLETED")
     except RunCancelled:
         return
@@ -413,58 +423,56 @@ async def run_portfolio_analysis(
             run.completed_at = _now()
             session.commit()
             return
-        holdings = list(
-            session.scalars(
-                select(models.Holding).where(models.Holding.user_id == run.user_id)
-            ).all()
-        )
-        if not holdings:
+        user_id = run.user_id
+        targets = [
+            (holding.id, holding.symbol)
+            for holding in _user_holdings(session, user_id)
+        ]
+        if not targets:
             ctx.finish("FAILED", "No holdings to analyze")
             return
-        profile = _get_or_create_profile(session, run.user_id)
+        _get_or_create_profile(session, user_id)
         run.status = "RUNNING"
         run.started_at = _now()
         session.commit()
 
     try:
+        ctx.set_stage("FETCHING_MARKET_DATA")
+        data = await _fetch_symbols([symbol for _, symbol in targets])
+
         with session_factory() as session:
-            run = session.get(models.AnalysisRun, run_id)
-            holdings = list(
-                session.scalars(
-                    select(models.Holding).where(models.Holding.user_id == run.user_id)
-                ).all()
-            )
-            profile = _get_or_create_profile(session, run.user_id)
-            ctx.set_stage("FETCHING_MARKET_DATA")
-            data = await _fetch_symbols([holding.symbol for holding in holdings])
-            for holding in holdings:
+            for holding in _user_holdings(session, user_id):
                 _apply_ltp(holding, data[holding.symbol][0])
             session.commit()
 
-            ctx.set_stage(f"ANALYZING_STOCK 0/{len(holdings)}")
-            rating_map, errors = await _analyze_holdings(
-                ctx, session_factory, holdings, data, profile
-            )
+        ctx.set_stage(f"ANALYZING_STOCK 0/{len(targets)}")
+        rating_map, errors = await _analyze_holdings(
+            ctx, session_factory, targets, data
+        )
 
-            ctx.set_stage("FINAL_RECONCILIATION")
+        ctx.set_stage("FINAL_RECONCILIATION")
+        with session_factory() as session:
+            profile = _get_or_create_profile(session, user_id)
             portfolio_pack, portfolio_quality = _build_portfolio_pack(
-                holdings, profile, rating_map
+                _user_holdings(session, user_id), profile, rating_map
             )
-            try:
-                committee_out = await ctx.run_agent(
-                    "committee", portfolio_pack, extra={"mode": "portfolio"}
-                )
-            except StageError as exc:
-                errors.append(f"portfolio summary: {exc}")
-                committee_out = {
-                    "health_score": None,
-                    "positives": [],
-                    "concerns": [str(e) for e in errors],
-                    "priority": "Portfolio analysis incomplete; review individual results.",
-                    "summary": "Portfolio-level summary could not be generated.",
-                }
+        try:
+            committee_out = await ctx.run_agent(
+                "committee", portfolio_pack, extra={"mode": "portfolio"}
+            )
+        except StageError as exc:
+            errors.append(f"portfolio summary: {exc}")
+            committee_out = {
+                "health_score": None,
+                "positives": [],
+                "concerns": [str(e) for e in errors],
+                "priority": "Portfolio analysis incomplete; review individual results.",
+                "summary": "Portfolio-level summary could not be generated.",
+            }
 
-            now = _now().isoformat()
+        now = _now().isoformat()
+        with session_factory() as session:
+            run = session.get(models.AnalysisRun, run_id)
             _persist_recommendation(
                 session,
                 run,
@@ -494,9 +502,8 @@ async def run_portfolio_analysis(
 async def _analyze_holdings(
     ctx: _RunContext,
     session_factory,
-    holdings: list[models.Holding],
+    targets: list[tuple[uuid.UUID, str]],
     data: dict[str, _SymbolData],
-    profile: models.InvestmentProfile,
 ) -> tuple[dict[str, dict], list[str]]:
     semaphore = asyncio.Semaphore(settings.analysis_workers)
     rating_map: dict[str, dict] = {}
@@ -505,44 +512,36 @@ async def _analyze_holdings(
     cancelled = False
 
     def report_progress() -> None:
-        ctx.set_stage(f"ANALYZING_STOCK {done}/{len(holdings)}")
+        ctx.set_stage(f"ANALYZING_STOCK {done}/{len(targets)}")
 
-    async def _analyze(holding: models.Holding) -> None:
+    async def _analyze(holding_id: uuid.UUID, symbol: str) -> None:
         nonlocal done, cancelled
         async with semaphore:
             if cancelled:
                 return
             try:
-                with session_factory() as session:
-                    rec = await _analyze_single_holding(
-                        ctx,
-                        session,
-                        session.get(models.AnalysisRun, ctx.run_id),
-                        session.get(models.Holding, holding.id),
-                        holdings,
-                        profile,
-                        data[holding.symbol],
-                        lambda _stage: report_progress(),
-                    )
-                    verdict = {
-                        "rating": rec.rating,
-                        "action": rec.action,
-                        "confidence": rec.confidence,
-                    }
+                rating_map[symbol] = await _analyze_single_holding(
+                    ctx,
+                    session_factory,
+                    holding_id,
+                    data[symbol],
+                    lambda _stage: report_progress(),
+                )
             except RunCancelled:
                 cancelled = True
                 return
             except Exception as exc:
-                errors.append(f"{holding.symbol}: {exc}")
+                errors.append(f"{symbol}: {exc}")
                 return
-            rating_map[holding.symbol] = verdict
             done += 1
             try:
                 report_progress()
             except RunCancelled:
                 cancelled = True
 
-    await asyncio.gather(*(_analyze(holding) for holding in holdings))
+    await asyncio.gather(
+        *(_analyze(holding_id, symbol) for holding_id, symbol in targets)
+    )
     if cancelled:
         raise RunCancelled()
     return rating_map, errors

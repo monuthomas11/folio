@@ -5,12 +5,13 @@ import uuid
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import select
+from psycopg.errors import IdleInTransactionSessionTimeout
+from sqlalchemy import event, select
 
 from .conftest import auth_headers
 
 from app import models
-from app.database import SessionLocal
+from app.database import SessionLocal, engine
 from app.services.analysis import orchestrator
 from app.services.fundamentals.base import FundamentalsSnapshot
 from app.services.market_data.base import OHLCV
@@ -425,3 +426,72 @@ def test_cancelled_portfolio_run_stops_and_stays_cancelled(client, monkeypatch):
     assert run["errorMessage"] == "Cancelled. Please start a new analysis."
     assert run["recommendationIds"] == []
     assert provider.calls <= 4
+
+
+NEON_IDLE_TRANSACTION_LIMIT_SECONDS = 300
+
+
+class SlowProvider(RecordingProvider):
+    def __init__(self, clock):
+        super().__init__()
+        self.clock = clock
+
+    async def generate_json(self, system, user, temperature=0.2, max_tokens=2048):
+        self.clock[0] += NEON_IDLE_TRANSACTION_LIMIT_SECONDS + 60
+        return await super().generate_json(system, user, temperature, max_tokens)
+
+
+def _terminate_idle_transactions(engine, clock):
+    def before_execute(conn, cursor, statement, parameters, context, executemany):
+        state = conn.connection.info
+        idle_for = clock[0] - state.get("last_statement_at", clock[0])
+        was_idle_in_transaction = state.get("in_transaction") and (
+            idle_for > NEON_IDLE_TRANSACTION_LIMIT_SECONDS
+        )
+        if state.get("terminated") or was_idle_in_transaction:
+            state["terminated"] = True
+            raise IdleInTransactionSessionTimeout(
+                "terminating connection due to idle-in-transaction timeout"
+            )
+        state["in_transaction"] = True
+        state["last_statement_at"] = clock[0]
+
+    def on_checkin(dbapi_connection, connection_record):
+        for key in ("in_transaction", "last_statement_at", "terminated"):
+            connection_record.info.pop(key, None)
+
+    event.listen(engine, "before_cursor_execute", before_execute)
+    event.listen(engine, "checkin", on_checkin)
+
+    def stop():
+        event.remove(engine, "before_cursor_execute", before_execute)
+        event.remove(engine, "checkin", on_checkin)
+
+    return stop
+
+
+@pytest.mark.parametrize("kind", ["portfolio", "holding"])
+def test_analysis_survives_llm_calls_slower_than_idle_transaction_timeout(
+    client, monkeypatch, kind
+):
+    clock = [0.0]
+    monkeypatch.setattr(orchestrator, "PROVIDER_FACTORY", lambda: SlowProvider(clock))
+    stop = _terminate_idle_transactions(engine, clock)
+    try:
+        token = _register(client)
+        headers = auth_headers(token)
+        holding = _add_holding(client, headers, symbol="RELIANCE")
+        _add_holding(client, headers, symbol="TCS")
+
+        if kind == "portfolio":
+            r = client.post("/analysis/portfolio", headers=headers)
+        else:
+            r = client.post(f"/analysis/holding/{holding['id']}", headers=headers)
+        assert r.status_code == 202
+        run = _poll_run(client, headers, r.json()["runId"])
+    finally:
+        stop()
+
+    assert run["status"] == "COMPLETED", run["errorMessage"]
+    expected_recommendations = 3 if kind == "portfolio" else 1
+    assert len(run["recommendationIds"]) == expected_recommendations
