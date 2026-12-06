@@ -45,5 +45,9 @@ services:
         value: 1200
       - key: ANALYSIS_WORKERS
         value: 4
+      - key: FUNDAMENTALS_PROVIDER
+        value: yahoo_crumb_free
       - key: FUNDAMENTALS_CACHE_TTL_SECONDS
         value: 21600
+      - key: FUNDAMENTALS_FAILURE_TTL_SECONDS
+        value: 300

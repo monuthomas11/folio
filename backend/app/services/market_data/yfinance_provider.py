@@ -49,28 +49,45 @@ class YFinanceMarketDataProvider(MarketDataProvider):
         if not isinstance(raw, list):
             return []
         items: list[NewsItem] = []
-        for entry in raw[:limit]:
+        for entry in raw:
             if not isinstance(entry, dict):
                 continue
-            title = entry.get("title")
+            content = entry.get("content")
+            if isinstance(content, dict):
+                title = content.get("title")
+                provider = content.get("provider")
+                publisher = (
+                    provider.get("displayName")
+                    if isinstance(provider, dict)
+                    else provider
+                )
+                link = None
+                for key in ("canonicalUrl", "clickThroughUrl", "previewUrl"):
+                    url = content.get(key)
+                    if isinstance(url, dict) and url.get("url"):
+                        link = url["url"]
+                        break
+                published_at = content.get("pubDate") or content.get("displayTime")
+                summary = content.get("summary") or content.get("description")
+            else:
+                title = entry.get("title")
+                publisher = entry.get("publisher")
+                link = entry.get("link")
+                published_at = entry.get("providerPublishTime") or entry.get(
+                    "provider_publish_time"
+                )
+                summary = None
             if not title:
                 continue
-            content = entry.get("content")
-            summary = None
-            if isinstance(content, dict):
-                summary = content.get("summary") or content.get("description")
             items.append(
                 NewsItem(
                     title=str(title),
-                    publisher=(
-                        str(entry["publisher"]) if entry.get("publisher") else None
-                    ),
-                    link=entry.get("link"),
-                    published_at=(
-                        entry.get("providerPublishTime")
-                        or entry.get("provider_publish_time")
-                    ),
+                    publisher=str(publisher) if publisher else None,
+                    link=link,
+                    published_at=str(published_at) if published_at else None,
                     summary=str(summary) if summary else None,
                 )
             )
+            if len(items) >= limit:
+                break
         return items

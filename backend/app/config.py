@@ -21,7 +21,9 @@ class Settings(BaseSettings):
     analysis_min_interval_seconds: int = 300
     analysis_run_timeout_seconds: int = 1200
     analysis_workers: int = Field(default=4, gt=0)
+    fundamentals_provider: str = "yahoo_crumb_free"
     fundamentals_cache_ttl_seconds: int = 21600
+    fundamentals_failure_ttl_seconds: int = 300
     external_api_rate_limit_per_minute: int = Field(default=30, gt=0)
     external_api_max_body_bytes: int = Field(default=65536, gt=0)
 

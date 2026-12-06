@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from ... import models
 from ...config import settings
 from ..fundamentals.base import FundamentalsProvider, FundamentalsSnapshot
-from ..fundamentals.yfinance_provider import YFinanceFundamentalsProvider
+from ..fundamentals.factory import get_fundamentals_provider
 from ..llm.base import LLMProvider, LLMProviderError
 from ..llm.registry import get_llm_provider
 from ..market_data.base import MarketDataProvider, OHLCV
@@ -24,7 +24,7 @@ TERMINAL_STATUSES = {"COMPLETED", "PARTIAL_COMPLETION", "FAILED"}
 ACTIVE_STATUSES = ("CREATED", "RUNNING")
 
 MARKET_DATA: MarketDataProvider = YFinanceMarketDataProvider()
-FUNDAMENTALS: FundamentalsProvider = YFinanceFundamentalsProvider()
+FUNDAMENTALS: FundamentalsProvider = get_fundamentals_provider()
 PROVIDER_FACTORY = get_llm_provider
 
 FUNDAMENTAL_RATING_GROUPS = {"BUY", "HOLD", "REDUCE", "EXIT"}

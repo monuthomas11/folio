@@ -7,35 +7,46 @@ from typing import Callable
 from ...config import settings
 
 _lock = threading.Lock()
-_cache: dict[str, tuple[float, object]] = {}
+_cache: dict[str, tuple[float, object, float]] = {}
 _overrides: dict[str, object] = {}
 
 
-def _ttl() -> float:
+def _healthy_ttl() -> float:
     return float(settings.fundamentals_cache_ttl_seconds)
 
 
-def get_cached(symbol: str) -> object | None:
+def _failure_ttl() -> float:
+    return float(settings.fundamentals_failure_ttl_seconds)
+
+
+def _peek(symbol: str) -> tuple[bool, object]:
     override = _overrides.get(symbol)
     if override is not None:
-        return override
+        return True, override
     with _lock:
         entry = _cache.get(symbol)
     if entry is None:
-        return None
-    ts, value = entry
-    if time.monotonic() - ts > _ttl():
+        return False, None
+    ts, value, ttl = entry
+    if time.monotonic() - ts > ttl:
         with _lock:
             _cache.pop(symbol, None)
-        return None
-    return value
+        return False, None
+    return True, value
 
 
-def put_cached(symbol: str, value: object) -> None:
+def get_cached(symbol: str) -> object | None:
+    found, value = _peek(symbol)
+    return value if found else None
+
+
+def put_cached(symbol: str, value: object, ttl: float | None = None) -> None:
     if symbol in _overrides:
         return
+    if ttl is None:
+        ttl = _healthy_ttl() if value is not None else _failure_ttl()
     with _lock:
-        _cache[symbol] = (time.monotonic(), value)
+        _cache[symbol] = (time.monotonic(), value, ttl)
 
 
 def set_override(symbol: str, value: object) -> None:
@@ -52,9 +63,10 @@ def clear_cache() -> None:
 
 
 def with_cache(loader: Callable[[str], object], symbol: str) -> object:
-    cached = get_cached(symbol)
-    if cached is not None:
+    found, cached = _peek(symbol)
+    if found:
         return cached
     value = loader(symbol)
-    put_cached(symbol, value)
+    ttl = _healthy_ttl() if value is not None else _failure_ttl()
+    put_cached(symbol, value, ttl)
     return value

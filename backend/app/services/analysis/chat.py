@@ -5,7 +5,7 @@ from pathlib import Path
 
 from ... import models
 from ..fundamentals.base import FundamentalsProvider, FundamentalsSnapshot
-from ..fundamentals.yfinance_provider import YFinanceFundamentalsProvider
+from ..fundamentals.factory import get_fundamentals_provider
 from ..market_data.base import MarketDataProvider
 from ..market_data.yfinance_provider import YFinanceMarketDataProvider
 
@@ -17,7 +17,7 @@ MAX_CONTEXT_CHARS = 14000
 MAX_EVIDENCE_ITEMS = 20
 MAX_NEWS_ITEMS = 5
 
-FUNDAMENTALS: FundamentalsProvider = YFinanceFundamentalsProvider()
+FUNDAMENTALS: FundamentalsProvider = get_fundamentals_provider()
 MARKET_DATA: MarketDataProvider = YFinanceMarketDataProvider()
 
 _system_cache: dict[str, str] | None = None
@@ -126,7 +126,7 @@ def _recommendation_dict(
     }
 
 
-def _fundamentals_dict(fund: FundamentalsSnapshot) -> dict:
+def _fundamentals_dict(fund: FundamentalsSnapshot | None) -> dict:
     if fund is None:
         return {"available": False}
     return {

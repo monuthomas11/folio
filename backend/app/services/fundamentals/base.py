@@ -66,5 +66,5 @@ class FundamentalsSnapshot(BaseModel):
 
 class FundamentalsProvider(ABC):
     @abstractmethod
-    def get_snapshot(self, symbol: str) -> FundamentalsSnapshot:
+    def get_snapshot(self, symbol: str) -> FundamentalsSnapshot | None:
         raise NotImplementedError
