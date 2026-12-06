@@ -104,6 +104,26 @@ def _add_holding(client, headers, **overrides):
     return r.json()
 
 
+def _create_watchlist(client, headers, symbol="INFY", levels=None, notes="Watch the breakout"):
+    r = client.post(
+        "/watchlist",
+        json={
+            "symbol": symbol,
+            "notes": notes,
+            "levels": levels
+            if levels is not None
+            else [
+                {"kind": "entry", "lowerPrice": 100, "upperPrice": 105},
+                {"kind": "target", "lowerPrice": 140},
+                {"kind": "stop-loss", "lowerPrice": 90},
+            ],
+        },
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
 def _poll_run(client, headers, run_id, tries=40):
     body = None
     for _ in range(tries):
@@ -495,3 +515,115 @@ def test_analysis_survives_llm_calls_slower_than_idle_transaction_timeout(
     assert run["status"] == "COMPLETED", run["errorMessage"]
     expected_recommendations = 3 if kind == "portfolio" else 1
     assert len(run["recommendationIds"]) == expected_recommendations
+
+
+def test_watchlist_analysis_flow(client):
+    token = _register(client)
+    headers = auth_headers(token)
+    item = _create_watchlist(client, headers)
+    _add_holding(client, headers, symbol="RELIANCE")
+
+    r = client.post(f"/analysis/watchlist/{item['id']}", headers=headers)
+    assert r.status_code == 202
+    run_id = r.json()["runId"]
+
+    run = _poll_run(client, headers, run_id)
+    assert run["status"] == "COMPLETED"
+    assert run["kind"] == "watchlist"
+    assert run["provider"] == "mock"
+    assert run["recommendationIds"], "expected a watchlist recommendation"
+
+    rec = client.get(
+        f"/analysis/latest/watchlist/{item['id']}", headers=headers
+    ).json()
+    assert rec["rating"] in ("KEEP", "REMOVE")
+    assert rec["kind"] == "watchlist"
+    assert rec["symbol"] == "INFY"
+    assert rec["watchlistItemId"] == item["id"]
+    assert rec["keepConditions"] or rec["removeConditions"]
+    assert rec["evidenceIds"]
+    assert rec["dataQuality"] in ("EXCELLENT", "GOOD", "MODERATE", "POOR")
+
+    latest = client.get("/analysis/latest/watchlist", headers=headers).json()
+    assert len(latest["recommendations"]) == 1
+    assert latest["recommendations"][0]["watchlistItemId"] == item["id"]
+    assert latest["recommendations"][0]["rating"] in ("KEEP", "REMOVE")
+
+
+def test_watchlist_recommendation_is_updated_in_place(client):
+    token = _register(client)
+    headers = auth_headers(token)
+    item = _create_watchlist(client, headers, levels=[])
+
+    r = client.post(f"/analysis/watchlist/{item['id']}", headers=headers)
+    assert r.status_code == 202
+    run_id = r.json()["runId"]
+    run = _poll_run(client, headers, run_id)
+    assert run["status"] == "COMPLETED"
+
+    with SessionLocal() as db:
+        persisted_run = db.get(models.AnalysisRun, uuid.UUID(run_id))
+        persisted_item = db.get(models.WatchlistItem, uuid.UUID(item["id"]))
+        assert persisted_run is not None
+        assert persisted_item is not None
+
+        first = db.scalar(
+            select(models.Recommendation).where(
+                models.Recommendation.watchlist_item_id == persisted_item.id,
+                models.Recommendation.kind == "watchlist",
+            )
+        )
+        assert first is not None
+
+        updated = orchestrator._persist_recommendation(
+            db,
+            persisted_run,
+            None,
+            "watchlist",
+            persisted_item.symbol,
+            {"rating": "REMOVE", "summary": "Updated watchlist verdict"},
+            [],
+            {"generated_at": "updated"},
+            None,
+            None,
+            watchlist_item=persisted_item,
+        )
+
+        rows = db.scalars(
+            select(models.Recommendation).where(
+                models.Recommendation.watchlist_item_id == persisted_item.id,
+                models.Recommendation.kind == "watchlist",
+            )
+        ).all()
+        assert len(rows) == 1
+        assert updated.id == first.id
+        assert updated.rating == "REMOVE"
+        assert updated.summary == "Updated watchlist verdict"
+
+
+def test_latest_watchlist_404_before_any_run(client):
+    token = _register(client)
+    headers = auth_headers(token)
+    item = _create_watchlist(client, headers)
+    assert (
+        client.get(f"/analysis/latest/watchlist/{item['id']}", headers=headers).status_code
+        == 404
+    )
+    assert client.get("/analysis/latest/watchlist", headers=headers).status_code == 404
+
+
+def test_other_user_cannot_analyze_my_watchlist_item(client):
+    token_a = _register(client, "wa@test.com")
+    token_b = _register(client, "wb@test.com")
+    item = _create_watchlist(client, auth_headers(token_a))
+
+    r = client.post(
+        f"/analysis/watchlist/{item['id']}", headers=auth_headers(token_b)
+    )
+    assert r.status_code == 404
+    assert (
+        client.get(
+            f"/analysis/latest/watchlist/{item['id']}", headers=auth_headers(token_b)
+        ).status_code
+        == 404
+    )

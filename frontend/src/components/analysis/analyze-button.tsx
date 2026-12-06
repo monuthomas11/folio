@@ -8,9 +8,11 @@ import type { AnalysisRun, AnalysisRunDetail } from "@/lib/types";
 import styles from "./analyze-button.module.css";
 
 interface AnalyzeButtonProps {
-  kind: "holding" | "portfolio";
+  kind: "holding" | "portfolio" | "watchlist";
   holdingId?: string;
+  watchlistItemId?: string;
   disabled?: boolean;
+  autoResume?: boolean;
   onComplete: (run: AnalysisRunDetail) => void;
   onError?: (message: string) => void;
   onCancelled?: () => void;
@@ -47,7 +49,9 @@ function isAlreadyInProgress(err: unknown): boolean {
 export function AnalyzeButton({
   kind,
   holdingId,
+  watchlistItemId,
   disabled,
+  autoResume = true,
   onComplete,
   onError,
   onCancelled,
@@ -96,6 +100,7 @@ export function AnalyzeButton({
   }, []);
 
   useEffect(() => {
+    if (!autoResume) return;
     let mounted = true;
     const controller = new AbortController();
     const resume = async () => {
@@ -124,7 +129,7 @@ export function AnalyzeButton({
       busy.current = false;
       controller.abort();
     };
-  }, [follow]);
+  }, [follow, autoResume]);
 
   const handleClick = async () => {
     if (busy.current) return;
@@ -137,7 +142,9 @@ export function AnalyzeButton({
       const started =
         kind === "holding"
           ? await api.startHoldingAnalysis(holdingId!)
-          : await api.startPortfolioAnalysis();
+          : kind === "watchlist"
+            ? await api.startWatchlistAnalysis(watchlistItemId!)
+            : await api.startPortfolioAnalysis();
       await follow(started.runId, controller);
     } catch (err) {
       if (controller.signal.aborted) {

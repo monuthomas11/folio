@@ -1,18 +1,22 @@
-import type { AnalysisRating } from "@/lib/types";
+import type { AnalysisRating, WatchlistAnalysisRating } from "@/lib/types";
 import styles from "./rating-badge.module.css";
 
-const RATING_META: Record<AnalysisRating, { tone: string; label: string }> = {
+type Rating = AnalysisRating | WatchlistAnalysisRating;
+
+const RATING_META: Record<Rating, { tone: string; label: string }> = {
   BUY: { tone: styles.buy, label: "BUY" },
   HOLD: { tone: styles.hold, label: "HOLD" },
   REDUCE: { tone: styles.reduce, label: "REDUCE" },
   EXIT: { tone: styles.exit, label: "EXIT" },
+  KEEP: { tone: styles.keep, label: "KEEP" },
+  REMOVE: { tone: styles.remove, label: "REMOVE" },
 };
 
 export function RatingBadge({
   rating,
   size = "md",
 }: {
-  rating: AnalysisRating;
+  rating: Rating;
   size?: "sm" | "md";
 }) {
   const meta = RATING_META[rating] ?? { tone: styles.hold, label: rating };

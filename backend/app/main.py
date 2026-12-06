@@ -100,6 +100,23 @@ def _migrate_postgres() -> None:
             )
         conn.execute(
             text(
+                "ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS "
+                "watchlist_item_id UUID REFERENCES watchlist_items(id) ON DELETE CASCADE"
+            )
+        )
+        recommendation_columns = {
+            "watchlist_item_id": "UUID REFERENCES watchlist_items(id) ON DELETE CASCADE",
+            "keep_conditions": "JSON",
+            "remove_conditions": "JSON",
+        }
+        for column, column_type in recommendation_columns.items():
+            conn.execute(
+                text(
+                    f"ALTER TABLE recommendations ADD COLUMN IF NOT EXISTS {column} {column_type}"
+                )
+            )
+        conn.execute(
+            text(
                 "UPDATE trades SET asset_class = 'equity' "
                 "WHERE asset_class IS NULL"
             )

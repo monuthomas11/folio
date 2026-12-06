@@ -459,6 +459,101 @@ def compute_data_quality(
     return quality, ltp_freshness
 
 
+def build_watchlist_evidence_pack(item, holdings, tech, fund, profile):
+    builder = EvidenceBuilder()
+
+    ltp = float(item.current_ltp) if item.current_ltp is not None else None
+    builder.add(
+        "watchlist", "Symbol", item.symbol, "user-input", None, confidence="HIGH"
+    )
+    builder.add(
+        "watchlist", "Current LTP", ltp, "yfinance", item.last_updated, unit="INR",
+        confidence="HIGH",
+    )
+    if item.notes:
+        builder.add(
+            "watchlist", "Thesis notes", item.notes, "user-input", None,
+            confidence="MEDIUM",
+        )
+
+    level_rows = []
+    for level in item.levels:
+        lower = float(level.lower_price)
+        upper = float(level.upper_price) if level.upper_price is not None else None
+        distance = None
+        if ltp is not None and ltp > 0:
+            reference = upper if upper is not None else lower
+            distance = round((reference - ltp) / ltp * 100.0, 2)
+        level_rows.append(
+            {
+                "kind": level.kind,
+                "label": level.label,
+                "lower_price": lower,
+                "upper_price": upper,
+                "condition_met": bool(level.condition_met),
+                "distance_to_level_pct": distance,
+            }
+        )
+        text = f"{lower:.2f}" if upper is None else f"{lower:.2f}-{upper:.2f}"
+        builder.add(
+            "watchlist",
+            f"{level.kind} level",
+            text,
+            "user-input",
+            None,
+            unit="INR",
+            confidence="HIGH",
+        )
+
+    technical = build_technical_evidence(builder, tech)
+    fundamental = build_fundamental_evidence(builder, fund)
+    portfolio_context = build_portfolio_context(builder, holdings, profile)
+
+    quality, ltp_freshness = compute_data_quality(
+        builder, fund, tech, item.last_updated
+    )
+    if "PORTFOLIO_CONCENTRATION" not in quality.gates:
+        if portfolio_context["concentration_warnings"]:
+            quality.gates.append("PORTFOLIO_CONCENTRATION")
+
+    in_portfolio = any(h.symbol == item.symbol for h in holdings)
+    pack = {
+        "security": {
+            "symbol": item.symbol,
+            "sector": fund.sector if fund else None,
+            "broker": None,
+        },
+        "watchlist": {
+            "symbol": item.symbol,
+            "notes": item.notes,
+            "current_ltp": ltp,
+            "in_portfolio": in_portfolio,
+            "levels": level_rows,
+        },
+        "fundamentals": fundamental,
+        "valuation": fundamental,
+        "technical": technical,
+        "portfolio_context": portfolio_context,
+        "investment_profile": {
+            "investment_style": profile.investment_style,
+            "risk_tolerance": profile.risk_tolerance,
+            "investment_horizon": profile.investment_horizon,
+            "max_single_stock_weight_pct": float(profile.max_single_stock_weight),
+            "max_sector_weight_pct": float(profile.max_sector_weight),
+            "warn_single_stock_weight_pct": float(profile.warn_single_stock_weight),
+            "warn_sector_weight_pct": float(profile.warn_sector_weight),
+        },
+        "evidence": [item_.model_dump() for item_ in builder.items],
+        "data_quality": {
+            "score": quality.score,
+            "grade": quality.grade,
+            "completeness_pct": quality.completeness_pct,
+            "gates": quality.gates,
+        },
+    }
+    return pack, builder, quality
+
+
 def build_evidence_pack(
     holding,
     holdings,

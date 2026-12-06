@@ -36,3 +36,15 @@
   color: var(--loss);
   border: 1px solid oklch(0.84 0.05 27);
 }
+
+.keep {
+  background: var(--gain-fill);
+  color: var(--gain);
+  border: 1px solid oklch(0.8 0.08 152);
+}
+
+.remove {
+  background: var(--loss-fill);
+  color: var(--loss);
+  border: 1px solid oklch(0.84 0.05 27);
+}

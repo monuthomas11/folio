@@ -69,6 +69,8 @@ class MockProvider(LLMProvider):
         full = f"{system}\n{user}"
         if "<<AGENT:stock>>" in full:
             payload = self._stock(full)
+        elif "<<AGENT:watchlist>>" in full:
+            payload = self._watchlist(full)
         elif "<<AGENT:committee>>" in full:
             payload = self._committee(full)
         elif "<<AGENT:chat>>" in full:
@@ -85,6 +87,14 @@ class MockProvider(LLMProvider):
         }
         committee_text = text + "\n" + json.dumps(analysts)
         return {**analysts, "committee": self._committee_holding(committee_text)}
+
+    def _watchlist(self, text: str) -> dict[str, Any]:
+        analysts = {
+            "fundamental": self._fundamental(text),
+            "technical": self._technical(text),
+        }
+        committee_text = text + "\n" + json.dumps(analysts)
+        return {**analysts, "committee": self._committee_watchlist(committee_text)}
 
     def _fundamental(self, text: str) -> dict[str, Any]:
         flags = _flags_present(text)
@@ -265,6 +275,67 @@ class MockProvider(LLMProvider):
             "buy_conditions": ["Fresh pullback to support with stable fundamentals."],
             "reduce_conditions": ["Weight exceeds max single-stock limit."],
             "exit_conditions": ["Thesis invalidation signals confirmed across agents."],
+            "support_levels": [],
+            "resistance_levels": [],
+            "fair_value_range": {"low": None, "base": None, "high": None},
+            "evidence_ids": evidence,
+        }
+
+    def _committee_watchlist(self, text: str) -> dict[str, Any]:
+        scores: dict[str, Any] = {}
+        for key, pattern in _SCORE_RES.items():
+            value = _first_int(pattern, text, 0)
+            if value > 0:
+                scores[key] = value
+        if scores:
+            composite = int(sum(scores.values()) / len(scores))
+        else:
+            composite = 50
+        flags = _flags_present(text)
+        confidence = 70
+        if flags["low_confidence"]:
+            confidence -= 15
+        if flags["stale"]:
+            confidence -= 10
+
+        if composite >= 70:
+            rating, action, thesis = "KEEP", "KEEP_ADD_CANDIDATE", "STRENGTHENING"
+        elif composite >= 55:
+            rating, action, thesis = "KEEP", "KEEP_MONITOR", "VALID"
+        elif composite >= 35:
+            rating, action, thesis = "KEEP", "KEEP_ON_TRIGGER", "WEAKENING"
+        elif composite >= 25:
+            rating, action, thesis = "REMOVE", "REMOVE_STALE_IDEA", "WEAKENING"
+        else:
+            rating, action, thesis = "REMOVE", "REMOVE_THESIS_INVALID", "INVALIDATED"
+
+        evidence = _evidence_ids(text)
+        return {
+            "rating": rating,
+            "action": action,
+            "confidence": confidence,
+            "scores": {
+                "business_quality": scores.get("business_quality_score"),
+                "fundamental": scores.get("fundamental_score"),
+                "valuation": scores.get("valuation_score"),
+                "technical": scores.get("technical_score"),
+            },
+            "thesis_status": thesis,
+            "summary": (
+                f"{rating}: composite score {composite} from watchlist analyst evidence. "
+                "Mock decision for offline development."
+            ),
+            "why": "Composite of fundamental and technical analyst outputs for the idea.",
+            "bull_case": "The thesis holds and the setup stays constructive.",
+            "base_case": "The idea drifts sideways; monitoring continues.",
+            "bear_case": "The thesis weakens further and the idea should be dropped.",
+            "key_reasons": ["Agent evidence supports the composite score."],
+            "key_risks": [
+                "Single-source data (yfinance); verify independently.",
+                "Mock provider output; not real reasoning.",
+            ],
+            "keep_conditions": ["Thesis stays valid and levels remain relevant."],
+            "remove_conditions": ["Thesis invalidation or stale, broken levels."],
             "support_levels": [],
             "resistance_levels": [],
             "fair_value_range": {"low": None, "base": None, "high": None},

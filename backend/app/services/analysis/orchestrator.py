@@ -17,7 +17,8 @@ from ..llm.registry import get_llm_provider
 from ..market_data.base import MarketDataProvider, OHLCV
 from ..market_data.yfinance_provider import YFinanceMarketDataProvider
 from ..technicals.indicators import build_technical_snapshot
-from .evidence import build_evidence_pack
+from ..watchlist import evaluate_watchlist_item
+from .evidence import build_evidence_pack, build_watchlist_evidence_pack
 from .prompts import get_system_prompt, render_agent_prompt
 
 TERMINAL_STATUSES = {"COMPLETED", "PARTIAL_COMPLETION", "FAILED"}
@@ -41,6 +42,16 @@ FUNDAMENTAL_ACTIONS = {
     "EXIT_ON_BREACH",
 }
 THESIS_STATUSES = {"VALID", "STRENGTHENING", "WEAKENING", "INVALIDATED", "UNKNOWN"}
+
+WATCHLIST_RATING_GROUPS = {"KEEP", "REMOVE"}
+WATCHLIST_ACTIONS = {
+    "KEEP_MONITOR",
+    "KEEP_ON_TRIGGER",
+    "KEEP_ADD_CANDIDATE",
+    "REMOVE_THESIS_INVALID",
+    "REMOVE_STALE_IDEA",
+    "REMOVE_BETTER_OPTIONS",
+}
 
 
 def _now() -> datetime:
@@ -141,6 +152,16 @@ def _apply_ltp(holding: models.Holding, ltp: float | None) -> None:
     holding.last_updated = _now()
 
 
+def _apply_watchlist_ltp(
+    session: Session, item: models.WatchlistItem, ltp: float | None
+) -> None:
+    if ltp is None:
+        return
+    item.current_ltp = ltp
+    item.last_updated = _now()
+    evaluate_watchlist_item(session, item)
+
+
 def _persist_recommendation(
     session: Session,
     run: models.AnalysisRun,
@@ -152,6 +173,7 @@ def _persist_recommendation(
     analysis_timestamps: dict,
     evidence_items: list | None = None,
     portfolio_weight: float | None = None,
+    watchlist_item: models.WatchlistItem | None = None,
 ) -> models.Recommendation:
     scores = output.get("scores")
     if not isinstance(scores, dict):
@@ -164,6 +186,7 @@ def _persist_recommendation(
         "run_id": run.id,
         "user_id": run.user_id,
         "holding_id": holding.id if holding else None,
+        "watchlist_item_id": watchlist_item.id if watchlist_item else None,
         "kind": kind,
         "symbol": symbol,
         "rating": str(output.get("rating") or "HOLD"),
@@ -182,6 +205,8 @@ def _persist_recommendation(
         "buy_conditions": _str_list(output.get("buy_conditions")),
         "reduce_conditions": _str_list(output.get("reduce_conditions")),
         "exit_conditions": _str_list(output.get("exit_conditions")),
+        "keep_conditions": _str_list(output.get("keep_conditions")),
+        "remove_conditions": _str_list(output.get("remove_conditions")),
         "support_levels": _float_list(output.get("support_levels")),
         "resistance_levels": _float_list(output.get("resistance_levels")),
         "fair_value_range": fair,
@@ -200,7 +225,11 @@ def _persist_recommendation(
         models.Recommendation.user_id == run.user_id,
         models.Recommendation.kind == kind,
     )
-    if holding is None:
+    if watchlist_item is not None:
+        query = query.where(
+            models.Recommendation.watchlist_item_id == watchlist_item.id
+        )
+    elif holding is None:
         query = query.where(models.Recommendation.holding_id.is_(None))
     else:
         query = query.where(models.Recommendation.holding_id == holding.id)
@@ -318,6 +347,83 @@ async def _analyze_single_holding(
         return {"rating": rec.rating, "action": rec.action, "confidence": rec.confidence}
 
 
+async def _analyze_watchlist_item(
+    ctx: _RunContext,
+    session_factory,
+    watchlist_item_id: uuid.UUID,
+    data: _SymbolData,
+    on_stage: Callable[[str], None],
+) -> dict:
+    _, bars, fund = data
+
+    with session_factory() as session:
+        run = session.get(models.AnalysisRun, ctx.run_id)
+        profile = _get_or_create_profile(session, run.user_id)
+        item = session.get(models.WatchlistItem, watchlist_item_id)
+        holdings = _user_holdings(session, run.user_id)
+
+        on_stage("PROCESSING_TECHNICALS")
+        tech = build_technical_snapshot(item.symbol, bars)
+
+        on_stage("BUILDING_EVIDENCE")
+        pack, builder, quality = build_watchlist_evidence_pack(
+            item, holdings, tech, fund, profile
+        )
+        symbol = item.symbol
+
+    gates = quality.gates
+    quality_grade = quality.grade
+    pack_with_quality = dict(pack)
+    pack_with_quality["evidence_pack_quality_grade"] = quality_grade
+
+    on_stage("ANALYZING_STOCK")
+    agent_out = await ctx.run_agent("watchlist", pack_with_quality)
+
+    committee_out = agent_out.get("committee")
+    if not isinstance(committee_out, dict):
+        raise StageError("watchlist agent returned no committee decision")
+
+    rating = str(committee_out.get("rating") or "KEEP").upper()
+    if rating not in WATCHLIST_RATING_GROUPS:
+        rating = "KEEP"
+    action = str(committee_out.get("action") or "KEEP_MONITOR").upper()
+    if action not in WATCHLIST_ACTIONS:
+        action = "KEEP_MONITOR"
+    thesis = str(committee_out.get("thesis_status") or "UNKNOWN").upper()
+    if thesis not in THESIS_STATUSES:
+        thesis = "UNKNOWN"
+
+    committee_out["rating"] = rating
+    committee_out["action"] = action
+    committee_out["thesis_status"] = thesis
+    committee_out["_data_quality"] = quality_grade
+    committee_out["_quality_flags"] = gates
+
+    on_stage("FINAL_RECONCILIATION")
+    now = _now().isoformat()
+    with session_factory() as session:
+        run = session.get(models.AnalysisRun, ctx.run_id)
+        item = session.get(models.WatchlistItem, watchlist_item_id)
+        rec = _persist_recommendation(
+            session,
+            run,
+            None,
+            "watchlist",
+            symbol,
+            committee_out,
+            gates,
+            {
+                "generated_at": now,
+                "market_data_through": now,
+                "note": "LTP and fundamentals observed via yfinance at generation time.",
+            },
+            [evidence_item.model_dump() for evidence_item in builder.items],
+            None,
+            watchlist_item=item,
+        )
+        return {"rating": rec.rating, "action": rec.action, "confidence": rec.confidence}
+
+
 def _user_holdings(session: Session, user_id: uuid.UUID) -> list[models.Holding]:
     return list(
         session.scalars(
@@ -385,6 +491,64 @@ async def run_holding_analysis(
 
         await _analyze_single_holding(
             ctx, session_factory, holding_id, data, ctx.set_stage
+        )
+        ctx.finish("COMPLETED")
+    except RunCancelled:
+        return
+    except StageError as exc:
+        ctx.finish("FAILED", str(exc))
+    except Exception as exc:
+        ctx.finish("FAILED", f"Analysis failed: {exc}")
+
+
+async def run_watchlist_analysis(
+    session_factory, run_id: uuid.UUID, watchlist_item_id: uuid.UUID
+) -> None:
+    try:
+        provider = PROVIDER_FACTORY()
+    except Exception as exc:
+        with session_factory() as session:
+            run = session.get(models.AnalysisRun, run_id)
+            if run is not None:
+                run.status = "FAILED"
+                run.stage = None
+                run.error_message = f"LLM provider misconfigured: {exc}"
+                run.completed_at = _now()
+                session.commit()
+        return
+    ctx = _RunContext(session_factory, run_id, provider)
+
+    with session_factory() as session:
+        run = session.get(models.AnalysisRun, run_id)
+        if run is None or run.status not in ACTIVE_STATUSES:
+            return
+        if run.kind != "watchlist":
+            run.status = "FAILED"
+            run.stage = None
+            run.error_message = "Invalid analysis run kind"
+            run.completed_at = _now()
+            session.commit()
+            return
+        item = session.get(models.WatchlistItem, watchlist_item_id)
+        if item is None or item.user_id != run.user_id:
+            ctx.finish("FAILED", "Watchlist item not found for analysis run")
+            return
+        symbol = item.symbol
+        run.status = "RUNNING"
+        run.started_at = _now()
+        session.commit()
+
+    try:
+        ctx.set_stage("FETCHING_MARKET_DATA")
+        data = await asyncio.to_thread(_fetch_symbol_data, symbol)
+
+        with session_factory() as session:
+            item = session.get(models.WatchlistItem, watchlist_item_id)
+            _apply_watchlist_ltp(session, item, data[0])
+            session.commit()
+
+        await _analyze_watchlist_item(
+            ctx, session_factory, watchlist_item_id, data, ctx.set_stage
         )
         ctx.finish("COMPLETED")
     except RunCancelled:

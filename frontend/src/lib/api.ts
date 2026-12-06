@@ -20,6 +20,7 @@ import type {
   InvestmentProfile,
   InvestmentProfileInput,
   LatestPortfolioAnalysis,
+  LatestWatchlistAnalysis,
   PortfolioAlert,
   PortfolioSnapshot,
   Recommendation,
@@ -217,6 +218,12 @@ export const api = {
     });
   },
 
+  async startWatchlistAnalysis(itemId: string): Promise<{ runId: string }> {
+    return request<{ runId: string }>(`/analysis/watchlist/${itemId}`, {
+      method: "POST",
+    });
+  },
+
   async getAnalysisRun(runId: string): Promise<AnalysisRunDetail> {
     return request<AnalysisRunDetail>(`/analysis/${runId}`);
   },
@@ -245,6 +252,24 @@ export const api = {
   async getLatestPortfolioAnalysis(): Promise<LatestPortfolioAnalysis | null> {
     try {
       return await request<LatestPortfolioAnalysis>("/analysis/latest/portfolio");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) return null;
+      throw err;
+    }
+  },
+
+  async getLatestWatchlistAnalysis(): Promise<LatestWatchlistAnalysis | null> {
+    try {
+      return await request<LatestWatchlistAnalysis>("/analysis/latest/watchlist");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) return null;
+      throw err;
+    }
+  },
+
+  async getLatestWatchlistItemAnalysis(itemId: string): Promise<Recommendation | null> {
+    try {
+      return await request<Recommendation>(`/analysis/latest/watchlist/${itemId}`);
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) return null;
       throw err;

@@ -454,6 +454,7 @@ class AnalysisRunOut(APIModel):
     id: uuid.UUID
     kind: str
     holding_id: uuid.UUID | None
+    watchlist_item_id: uuid.UUID | None = None
     status: str
     stage: str | None
     provider: str
@@ -478,6 +479,7 @@ class RecommendationOut(APIModel):
     id: uuid.UUID
     run_id: uuid.UUID
     holding_id: uuid.UUID | None
+    watchlist_item_id: uuid.UUID | None = None
     kind: str
     symbol: str
     rating: str
@@ -496,6 +498,8 @@ class RecommendationOut(APIModel):
     buy_conditions: list[str]
     reduce_conditions: list[str]
     exit_conditions: list[str]
+    keep_conditions: list[str] = []
+    remove_conditions: list[str] = []
     support_levels: list[float]
     resistance_levels: list[float]
     fair_value_range: FairValueRange | None
@@ -521,6 +525,11 @@ class LatestAnalysisRunInfo(APIModel):
 class LatestPortfolioAnalysisOut(APIModel):
     portfolio: RecommendationOut | None
     holdings: list[RecommendationOut]
+    last_run: LatestAnalysisRunInfo | None = None
+
+
+class LatestWatchlistAnalysisOut(APIModel):
+    recommendations: list[RecommendationOut]
     last_run: LatestAnalysisRunInfo | None = None
 
 

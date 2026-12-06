@@ -334,6 +334,8 @@ export interface ImportResult {
 
 export type AnalysisRating = "BUY" | "HOLD" | "REDUCE" | "EXIT";
 
+export type WatchlistAnalysisRating = "KEEP" | "REMOVE";
+
 export interface InvestmentProfile {
   investmentStyle: string;
   riskTolerance: string;
@@ -364,8 +366,9 @@ export type AnalysisRunStatus =
 
 export interface AnalysisRun {
   id: string;
-  kind: "holding" | "portfolio";
+  kind: "holding" | "portfolio" | "watchlist";
   holdingId: string | null;
+  watchlistItemId: string | null;
   status: AnalysisRunStatus;
   stage: string | null;
   provider: string;
@@ -398,9 +401,10 @@ export interface Recommendation {
   id: string;
   runId: string;
   holdingId: string | null;
-  kind: "holding" | "portfolio";
+  watchlistItemId: string | null;
+  kind: "holding" | "portfolio" | "watchlist";
   symbol: string;
-  rating: AnalysisRating;
+  rating: AnalysisRating | WatchlistAnalysisRating;
   action: string;
   confidence: number | null;
   scores: RecommendationScores | null;
@@ -416,6 +420,8 @@ export interface Recommendation {
   buyConditions: string[];
   reduceConditions: string[];
   exitConditions: string[];
+  keepConditions: string[];
+  removeConditions: string[];
   supportLevels: number[];
   resistanceLevels: number[];
   fairValueRange: FairValueRange | null;
@@ -445,6 +451,11 @@ export interface LatestAnalysisRunInfo {
 export interface LatestPortfolioAnalysis {
   portfolio: Recommendation | null;
   holdings: Recommendation[];
+  lastRun: LatestAnalysisRunInfo | null;
+}
+
+export interface LatestWatchlistAnalysis {
+  recommendations: Recommendation[];
   lastRun: LatestAnalysisRunInfo | null;
 }
 

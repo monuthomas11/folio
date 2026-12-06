@@ -366,6 +366,9 @@ class AnalysisRun(Base):
     holding_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("holdings.id", ondelete="CASCADE"), nullable=True
     )
+    watchlist_item_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("watchlist_items.id", ondelete="CASCADE"), nullable=True
+    )
     status: Mapped[str] = mapped_column(String(30), default="CREATED", index=True)
     stage: Mapped[str | None] = mapped_column(String(40), nullable=True)
     provider: Mapped[str] = mapped_column(String(40))
@@ -394,6 +397,9 @@ class Recommendation(Base):
     holding_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("holdings.id", ondelete="CASCADE"), nullable=True, index=True
     )
+    watchlist_item_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("watchlist_items.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     kind: Mapped[str] = mapped_column(String(20))
     symbol: Mapped[str] = mapped_column(String(40))
     rating: Mapped[str] = mapped_column(String(30))
@@ -414,6 +420,8 @@ class Recommendation(Base):
     buy_conditions: Mapped[list] = mapped_column(JSON, default=list)
     reduce_conditions: Mapped[list] = mapped_column(JSON, default=list)
     exit_conditions: Mapped[list] = mapped_column(JSON, default=list)
+    keep_conditions: Mapped[list] = mapped_column(JSON, default=list)
+    remove_conditions: Mapped[list] = mapped_column(JSON, default=list)
     support_levels: Mapped[list] = mapped_column(JSON, default=list)
     resistance_levels: Mapped[list] = mapped_column(JSON, default=list)
     fair_value_range: Mapped[dict | None] = mapped_column(JSON, nullable=True)

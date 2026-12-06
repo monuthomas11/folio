@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from .. import models, schemas
 from ..config import settings
@@ -13,6 +13,7 @@ from ..security import get_current_user
 from ..services.analysis.orchestrator import (
     run_holding_analysis,
     run_portfolio_analysis,
+    run_watchlist_analysis,
 )
 from ..services.analysis.chat import (
     build_holding_chat_context,
@@ -51,6 +52,25 @@ def _get_owned_holding(
             detail="Holding not found",
         )
     return holding
+
+
+def _get_owned_watchlist_item(
+    db: Session, user: models.User, item_id: str
+) -> models.WatchlistItem:
+    item = db.scalar(
+        select(models.WatchlistItem)
+        .options(selectinload(models.WatchlistItem.levels))
+        .where(
+            models.WatchlistItem.id == _coerce_uuid(item_id),
+            models.WatchlistItem.user_id == user.id,
+        )
+    )
+    if item is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Watchlist item not found",
+        )
+    return item
 
 
 def _get_owned_run(db: Session, user: models.User, run_id: str) -> models.AnalysisRun:
@@ -291,6 +311,38 @@ def start_holding_analysis(
     return schemas.StartedRunOut(run_id=run.id)
 
 
+@router.post(
+    "/watchlist/{item_id}", response_model=schemas.StartedRunOut, status_code=202
+)
+def start_watchlist_analysis(
+    item_id: str,
+    background_tasks: BackgroundTasks,
+    user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    item = _get_owned_watchlist_item(db, user, item_id)
+    _guard_new_run(db, user, "watchlist")
+    provider_id, model_name = _provider_meta()
+
+    run = models.AnalysisRun(
+        user_id=user.id,
+        kind="watchlist",
+        watchlist_item_id=item.id,
+        status="CREATED",
+        provider=provider_id,
+        model_name=model_name,
+        prompt_version="v1",
+    )
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+
+    background_tasks.add_task(
+        run_watchlist_analysis, SessionLocal, run.id, item.id
+    )
+    return schemas.StartedRunOut(run_id=run.id)
+
+
 @router.post("/portfolio", response_model=schemas.StartedRunOut, status_code=202)
 def start_portfolio_analysis(
     background_tasks: BackgroundTasks,
@@ -441,6 +493,72 @@ def latest_portfolio_analysis(
     return schemas.LatestPortfolioAnalysisOut(
         portfolio=portfolio_rec,
         holdings=list(latest_by_symbol.values()),
+        last_run=last_run,
+    )
+
+
+@router.get(
+    "/latest/watchlist/{item_id}", response_model=schemas.RecommendationOut
+)
+def latest_watchlist_item_analysis(
+    item_id: str,
+    user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    item = _get_owned_watchlist_item(db, user, item_id)
+    rec = db.scalar(
+        select(models.Recommendation)
+        .where(
+            models.Recommendation.user_id == user.id,
+            models.Recommendation.watchlist_item_id == item.id,
+            models.Recommendation.kind == "watchlist",
+        )
+        .order_by(models.Recommendation.created_at.desc())
+        .limit(1)
+    )
+    if rec is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No analysis available for this watchlist item yet",
+        )
+    return rec
+
+
+@router.get("/latest/watchlist", response_model=schemas.LatestWatchlistAnalysisOut)
+def latest_watchlist_analysis(
+    user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    recs = db.scalars(
+        select(models.Recommendation)
+        .where(
+            models.Recommendation.user_id == user.id,
+            models.Recommendation.kind == "watchlist",
+        )
+        .order_by(models.Recommendation.created_at.desc())
+    ).all()
+
+    latest_by_item: dict[uuid.UUID | None, models.Recommendation] = {}
+    for rec in recs:
+        latest_by_item.setdefault(rec.watchlist_item_id, rec)
+
+    if not latest_by_item:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No watchlist analysis available yet",
+        )
+
+    last_run = db.scalar(
+        select(models.AnalysisRun)
+        .where(
+            models.AnalysisRun.user_id == user.id,
+            models.AnalysisRun.kind == "watchlist",
+        )
+        .order_by(models.AnalysisRun.created_at.desc())
+        .limit(1)
+    )
+    return schemas.LatestWatchlistAnalysisOut(
+        recommendations=list(latest_by_item.values()),
         last_run=last_run,
     )
 

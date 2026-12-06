@@ -270,7 +270,16 @@ Not included in this implementation:
 - Automatic price polling, scheduled jobs, email, or push notifications.
 - Historical prices or charting.
 - Automatic synchronization between watchlist levels and holdings.
-- AI analysis specifically for watchlist items.
+
+## Watchlist AI Analysis
+
+A per-item AI review (kind `watchlist`) recommends whether to **KEEP** or **REMOVE** an idea, based on fundamentals, technicals, and the saved levels. It reuses the shared analysis infrastructure (background run + polling, provider-agnostic LLM layer, evidence packs) and the grouped rating `KEEP | REMOVE` with actions such as `KEEP_MONITOR`, `KEEP_ON_TRIGGER`, `REMOVE_THESIS_INVALID`, and `REMOVE_STALE_IDEA`.
+
+- Start: `POST /analysis/watchlist/{itemId}` → `202 { runId }`.
+- Per item: `GET /analysis/latest/watchlist/{itemId}` → `Recommendation` (404 before any run).
+- Aggregate: `GET /analysis/latest/watchlist` → `{ recommendations, lastRun }`.
+
+The watchlist page renders an **Analyze** control per card and shows the latest recommendation (scores, keep/remove conditions, evidence) inline.
 
 ## Resume Checklist
 
@@ -288,6 +297,7 @@ Not included in this implementation:
 - [x] Run backend tests, frontend lint/build, and the Impeccable detector.
 - [x] Review changed files and confirm no secrets or unrelated changes.
 - [x] Add Profile UI for one-time API-key reveal and key management.
+- [x] Add per-item watchlist AI analysis (KEEP/REMOVE) with inline recommendations.
 
 ## External API Integration
 

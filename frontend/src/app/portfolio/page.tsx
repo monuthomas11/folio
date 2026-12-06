@@ -61,7 +61,7 @@ export default function PortfolioPage() {
       .then((latest) => {
         if (!latest) return;
         const map: Record<string, AnalysisRating> = {};
-        for (const rec of latest.holdings) map[rec.symbol] = rec.rating;
+        for (const rec of latest.holdings) map[rec.symbol] = rec.rating as AnalysisRating;
         setAiRatings(map);
       })
       .catch(() => {

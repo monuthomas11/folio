@@ -8,6 +8,7 @@ PROMPT_VERSION = "v1"
 
 _PROMPT_FILES = {
     "stock": "stock_analysis_v1.md",
+    "watchlist": "watchlist_analysis_v1.md",
     "committee": "final_investment_committee_v1.md",
 }
 
