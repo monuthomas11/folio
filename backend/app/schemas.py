@@ -514,6 +514,11 @@ class RecommendationOut(APIModel):
     analysis_timestamps: dict | None
     created_at: datetime
 
+    @field_validator("keep_conditions", "remove_conditions", mode="before")
+    @classmethod
+    def empty_list_for_null(cls, value: object) -> object:
+        return [] if value is None else value
+
 
 class LatestAnalysisRunInfo(APIModel):
     provider: str

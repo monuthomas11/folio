@@ -6,7 +6,7 @@ from datetime import date, timedelta
 
 import pytest
 from psycopg.errors import IdleInTransactionSessionTimeout
-from sqlalchemy import event, select
+from sqlalchemy import event, select, text
 
 from .conftest import auth_headers
 
@@ -237,6 +237,33 @@ def test_portfolio_analysis_flow(client):
     assert len(latest["holdings"]) == 2
     symbols = {h["symbol"] for h in latest["holdings"]}
     assert symbols == {"RELIANCE", "TCS"}
+
+
+def test_latest_analysis_loads_rows_saved_before_condition_columns(client):
+    token = _register(client)
+    headers = auth_headers(token)
+    holding = _add_holding(client, headers)
+
+    r = client.post(f"/analysis/holding/{holding['id']}", headers=headers)
+    assert r.status_code == 202
+    run = _poll_run(client, headers, r.json()["runId"])
+    assert run["status"] == "COMPLETED"
+
+    with SessionLocal() as db:
+        for column in ("keep_conditions", "remove_conditions"):
+            db.execute(text(f"ALTER TABLE recommendations DROP COLUMN {column}"))
+            db.execute(text(f"ALTER TABLE recommendations ADD COLUMN {column} JSON"))
+        db.commit()
+
+    latest = client.get("/analysis/latest/portfolio", headers=headers)
+    assert latest.status_code == 200, latest.text
+    assert latest.json()["holdings"][0]["keepConditions"] == []
+    assert latest.json()["holdings"][0]["removeConditions"] == []
+
+    rec = client.get(f"/analysis/latest/holding/{holding['id']}", headers=headers)
+    assert rec.status_code == 200, rec.text
+    assert rec.json()["keepConditions"] == []
+    assert rec.json()["removeConditions"] == []
 
 
 def test_second_immediate_run_rejected(client):
