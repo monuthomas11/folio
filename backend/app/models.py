@@ -1,5 +1,5 @@
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 
 from sqlalchemy import (
     JSON,
@@ -88,9 +88,34 @@ class Holding(Base):
     )
 
     user: Mapped[User] = relationship(back_populates="holdings")
+    lots: Mapped[list["HoldingLot"]] = relationship(
+        back_populates="holding",
+        cascade="all, delete-orphan",
+        order_by="HoldingLot.opened_at",
+    )
     alerts: Mapped[list["Alert"]] = relationship(
         back_populates="holding", cascade="all, delete-orphan"
     )
+
+
+class HoldingLot(Base):
+    __tablename__ = "holding_lots"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    holding_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("holdings.id", ondelete="CASCADE"), index=True
+    )
+    quantity: Mapped[float] = mapped_column(Numeric(10, 3))
+    price: Mapped[float] = mapped_column(Numeric(12, 4))
+    opened_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        index=True,
+    )
+
+    holding: Mapped[Holding] = relationship(back_populates="lots")
+    user: Mapped[User] = relationship()
 
 
 class HoldingExit(Base):

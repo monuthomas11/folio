@@ -68,6 +68,11 @@ class HoldingOut(APIModel):
     created_at: datetime
 
 
+class HoldingBuyIn(APIModel):
+    quantity: float = Field(gt=0)
+    price: float = Field(gt=0)
+
+
 class HoldingExitIn(APIModel):
     quantity: float = Field(gt=0)
     exit_price: float = Field(gt=0)

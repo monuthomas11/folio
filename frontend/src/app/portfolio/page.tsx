@@ -86,6 +86,24 @@ export default function PortfolioPage() {
     [load],
   );
 
+  const handleBuy = useCallback(
+    async (id: string, input: { quantity: number; price: number }) => {
+      await api.buyHolding(id, input);
+      setEditing(null);
+      await load(true);
+    },
+    [load],
+  );
+
+  const handleSell = useCallback(
+    async (id: string, input: { quantity: number; exitPrice: number }) => {
+      await api.exitHolding(id, input);
+      setEditing(null);
+      await load(true);
+    },
+    [load],
+  );
+
   const handleDelete = useCallback(
     async (holding: Holding) => {
       if (
@@ -214,6 +232,8 @@ export default function PortfolioPage() {
             editingId={editing?.id ?? null}
             onCancelEdit={() => setEditing(null)}
             onSave={handleUpdated}
+            onBuy={handleBuy}
+            onSell={handleSell}
             onDelete={handleDelete}
             onExit={handleExit}
             removingIds={removingIds}

@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.database import SessionLocal  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import APIKey, Alert, Holding, HoldingExit, Trade, TradeCharge, TradeExit, User, WatchlistAlert, WatchlistLevel, WatchlistItem  # noqa: E402
+from app.models import APIKey, Alert, Holding, HoldingExit, HoldingLot, Trade, TradeCharge, TradeExit, User, WatchlistAlert, WatchlistLevel, WatchlistItem  # noqa: E402
 
 
 @pytest.fixture()
@@ -31,6 +31,7 @@ def client():
         db.query(WatchlistItem).delete()
         db.query(APIKey).delete()
         db.query(HoldingExit).delete()
+        db.query(HoldingLot).delete()
         db.query(Holding).delete()
         db.query(TradeCharge).delete()
         db.query(TradeExit).delete()

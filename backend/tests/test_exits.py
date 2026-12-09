@@ -1,3 +1,5 @@
+import pytest
+
 from .conftest import auth_headers
 
 
@@ -70,6 +72,49 @@ def test_exit_cannot_exceed_owned_quantity_or_cross_users(client):
     forbidden = client.post(
         f"/holdings/{holding['id']}/exit",
         json={"quantity": 1, "exitPrice": 100},
+        headers=auth_headers(other_token),
+    )
+    assert forbidden.status_code == 404
+
+
+def test_buy_more_reweights_then_sell_consumes_lots_fifo(client):
+    token = _register(client, "fifo@test.com")
+    headers = auth_headers(token)
+    holding = _create(client, token, symbol="FIFOCO", quantity=10, avgBuyPrice=100)
+
+    buy = client.post(
+        f"/holdings/{holding['id']}/buy",
+        json={"quantity": 10, "price": 200},
+        headers=headers,
+    )
+    assert buy.status_code == 200
+    assert buy.json()["quantity"] == 20.0
+    assert buy.json()["avgBuyPrice"] == 150.0
+
+    sell = client.post(
+        f"/holdings/{holding['id']}/exit",
+        json={"quantity": 15, "exitPrice": 250},
+        headers=headers,
+    )
+    assert sell.status_code == 201
+    sold = sell.json()
+    assert sold["costBasis"] == 2000.0
+    assert sold["realizedPnl"] == 1750.0
+    assert sold["avgBuyPrice"] == pytest.approx(133.3333, abs=0.001)
+
+    remaining = client.get("/holdings", headers=headers).json()
+    assert remaining[0]["quantity"] == 5.0
+    assert remaining[0]["avgBuyPrice"] == 200.0
+
+
+def test_buy_more_requires_ownership(client):
+    token = _register(client, "fifo-owner@test.com")
+    other_token = _register(client, "fifo-other@test.com")
+    holding = _create(client, token)
+
+    forbidden = client.post(
+        f"/holdings/{holding['id']}/buy",
+        json={"quantity": 1, "price": 100},
         headers=auth_headers(other_token),
     )
     assert forbidden.status_code == 404

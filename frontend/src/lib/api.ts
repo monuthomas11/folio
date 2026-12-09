@@ -167,6 +167,13 @@ export const api = {
     return request<Holding>(`/holdings/${id}`, { method: "PUT", body: input });
   },
 
+  async buyHolding(
+    id: string,
+    input: { quantity: number; price: number },
+  ): Promise<Holding> {
+    return request<Holding>(`/holdings/${id}/buy`, { method: "POST", body: input });
+  },
+
   async deleteHolding(id: string): Promise<void> {
     return request<void>(`/holdings/${id}`, { method: "DELETE" });
   },

@@ -25,6 +25,8 @@ interface HoldingsTableProps {
   onEdit?: (holding: Holding) => void;
   onCancelEdit?: () => void;
   onSave?: (id: string, input: HoldingsInput) => Promise<void>;
+  onBuy?: (id: string, input: { quantity: number; price: number }) => Promise<void>;
+  onSell?: (id: string, input: { quantity: number; exitPrice: number }) => Promise<void>;
   editingId?: string | null;
   onDelete?: (holding: Holding) => void;
   onExit?: (holding: Holding) => void;
@@ -177,6 +179,8 @@ export function HoldingsTable({
   onEdit,
   onCancelEdit,
   onSave,
+  onBuy,
+  onSell,
   editingId,
   onDelete,
   onExit,
@@ -513,12 +517,14 @@ export function HoldingsTable({
                           </div>
                         </td>
                       </tr>
-                      {isEditing && onSave && (
+                      {isEditing && onSave && onBuy && onSell && (
                         <tr className={styles.editRow}>
                           <td colSpan={COLUMN_COUNT} className={styles.editCell}>
                             <HoldingInlineEdit
                               holding={h}
                               onSave={onSave}
+                              onBuy={onBuy}
+                              onSell={onSell}
                               onCancel={() => onCancelEdit?.()}
                             />
                           </td>
@@ -551,10 +557,12 @@ export function HoldingsTable({
                       {meta.label}
                     </StatusPill>
                   </header>
-                  {isEditing && onSave ? (
+                  {isEditing && onSave && onBuy && onSell ? (
                     <HoldingInlineEdit
                       holding={h}
                       onSave={onSave}
+                      onBuy={onBuy}
+                      onSell={onSell}
                       onCancel={() => onCancelEdit?.()}
                     />
                   ) : (

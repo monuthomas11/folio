@@ -15,6 +15,14 @@ from .. import models, schemas
 from ..database import get_db
 from ..security import get_current_user
 from ..services.alerts import evaluate_and_create_alerts
+from ..services.holdings_lots import (
+    consume_fifo,
+    decimal_value,
+    recompute_position,
+    record_purchase,
+    replace_with_single_lot,
+    seed_initial_lot,
+)
 from ..services.watchlist import update_watchlist_items
 from .tradebook import update_trade_prices
 
@@ -103,16 +111,19 @@ def _merge_or_create_holding(
             sector=payload.sector,
         )
         db.add(holding)
+        seed_initial_lot(
+            holding,
+            decimal_value(payload.quantity),
+            decimal_value(payload.avg_buy_price),
+        )
         return holding
 
-    existing_quantity = Decimal(str(holding.quantity))
-    new_quantity = Decimal(str(payload.quantity))
-    existing_cost = existing_quantity * Decimal(str(holding.avg_buy_price))
-    new_cost = new_quantity * Decimal(str(payload.avg_buy_price))
-    total_quantity = existing_quantity + new_quantity
-
-    holding.quantity = total_quantity
-    holding.avg_buy_price = (existing_cost + new_cost) / total_quantity
+    record_purchase(
+        db,
+        holding,
+        decimal_value(payload.quantity),
+        decimal_value(payload.avg_buy_price),
+    )
     if payload.stop_loss is not None:
         holding.stop_loss = payload.stop_loss
     if payload.target_price is not None:
@@ -273,13 +284,39 @@ def update_holding(
     db: Session = Depends(get_db),
 ):
     holding = _get_owned_holding(db, user, holding_id)
+    new_quantity = decimal_value(payload.quantity)
+    new_avg_price = decimal_value(payload.avg_buy_price)
+    if (
+        new_quantity != decimal_value(holding.quantity)
+        or new_avg_price != decimal_value(holding.avg_buy_price)
+    ):
+        replace_with_single_lot(holding, new_quantity, new_avg_price)
     holding.symbol = payload.symbol.strip().upper()
-    holding.quantity = payload.quantity
-    holding.avg_buy_price = payload.avg_buy_price
+    holding.quantity = new_quantity
+    holding.avg_buy_price = new_avg_price
     holding.stop_loss = payload.stop_loss
     holding.target_price = payload.target_price
     holding.broker = payload.broker
     holding.sector = payload.sector
+    db.commit()
+    db.refresh(holding)
+    return holding
+
+
+@router.post("/{holding_id}/buy", response_model=schemas.HoldingOut)
+def buy_more(
+    holding_id: str,
+    payload: schemas.HoldingBuyIn,
+    user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    holding = _get_owned_holding(db, user, holding_id)
+    record_purchase(
+        db,
+        holding,
+        decimal_value(payload.quantity),
+        decimal_value(payload.price),
+    )
     db.commit()
     db.refresh(holding)
     return holding
@@ -329,9 +366,9 @@ def exit_holding(
             detail=f"Exit quantity cannot exceed {float(holding_quantity):g}",
         )
 
-    avg_buy_price = Decimal(str(holding.avg_buy_price))
+    cost_basis = consume_fifo(db, holding, quantity)
+    avg_buy_price = cost_basis / quantity
     exit_price = Decimal(str(payload.exit_price))
-    cost_basis = quantity * avg_buy_price
     proceeds = quantity * exit_price
     exit_record = models.HoldingExit(
         user_id=user.id,
@@ -346,12 +383,10 @@ def exit_holding(
     )
     db.add(exit_record)
 
-    remaining_quantity = holding_quantity - quantity
-    if remaining_quantity == 0:
+    remaining_quantity = recompute_position(holding)
+    if remaining_quantity <= 0:
         _delete_holding_dependents(db, user, holding)
         db.delete(holding)
-    else:
-        holding.quantity = remaining_quantity
 
     db.commit()
     db.refresh(exit_record)
