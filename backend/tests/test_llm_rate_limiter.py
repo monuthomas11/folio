@@ -51,3 +51,43 @@ def test_rate_limiter_enforces_a_stricter_configured_interval():
         assert clock.now == 5.0
 
     asyncio.run(scenario())
+
+
+def test_rate_limiter_caps_concurrent_requests():
+    async def scenario():
+        clock = FakeClock()
+
+        async def sleep(seconds: float) -> None:
+            clock.now += seconds
+            await asyncio.sleep(0)
+
+        limiter = LLMRateLimiter(
+            max_requests_per_minute=600000,
+            max_concurrent_requests=2,
+            clock=clock,
+            sleep=sleep,
+        )
+
+        in_flight = 0
+        peak = 0
+        reached = asyncio.Event()
+
+        async def work() -> None:
+            nonlocal in_flight, peak
+            async with limiter.request():
+                in_flight += 1
+                peak = max(peak, in_flight)
+                if in_flight >= 2:
+                    reached.set()
+                try:
+                    await asyncio.wait_for(reached.wait(), timeout=1.0)
+                except asyncio.TimeoutError:
+                    pass
+                in_flight -= 1
+
+        await asyncio.gather(*(work() for _ in range(6)))
+
+        assert peak == 2
+        assert in_flight == 0
+
+    asyncio.run(scenario())

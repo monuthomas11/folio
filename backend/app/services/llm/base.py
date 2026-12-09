@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 from abc import ABC, abstractmethod
+from contextlib import nullcontext
 from typing import Any
 
 from .rate_limiter import get_llm_rate_limiter
@@ -76,15 +77,19 @@ class LLMProvider(ABC):
         user_prompt = user
         for attempt in range(3):
             try:
-                if self.provider_id != "mock":
-                    await get_llm_rate_limiter().acquire()
-                raw = await self.generate_text(
-                    system=system,
-                    user=user_prompt,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    json_mode=True,
+                slot = (
+                    nullcontext()
+                    if self.provider_id == "mock"
+                    else get_llm_rate_limiter().request()
                 )
+                async with slot:
+                    raw = await self.generate_text(
+                        system=system,
+                        user=user_prompt,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        json_mode=True,
+                    )
                 return extract_json(raw)
             except LLMProviderError as exc:
                 if _is_transient_error(exc):

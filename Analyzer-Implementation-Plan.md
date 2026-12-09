@@ -441,6 +441,7 @@ No new chart dependencies this iteration (score bars via pure CSS width).
   - Backend `.env`: `LLM_PROVIDER`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`,
     `OPENAI_MODEL`, `GEMINI_API_KEY`, `GEMINI_MODEL`,
     `LLM_MAX_REQUESTS_PER_MINUTE`, `LLM_MIN_REQUEST_INTERVAL_SECONDS`,
+    `LLM_MAX_CONCURRENT_REQUESTS`,
     `ANALYSIS_MIN_INTERVAL_SECONDS`, `FUNDAMENTALS_CACHE_TTL_SECONDS`
 - `PLAN.md` — add "Status" section: implemented (Phase 1; AI analysis slice as
   described here) vs deferred (vision-plan items: news pipeline §17–21,
@@ -534,6 +535,7 @@ GEMINI_API_KEY=
 GEMINI_MODEL=gemini-2.0-flash
 LLM_MAX_REQUESTS_PER_MINUTE=15
 LLM_MIN_REQUEST_INTERVAL_SECONDS=0
+LLM_MAX_CONCURRENT_REQUESTS=4
 ANALYSIS_MIN_INTERVAL_SECONDS=300
 FUNDAMENTALS_CACHE_TTL_SECONDS=21600
 ```
