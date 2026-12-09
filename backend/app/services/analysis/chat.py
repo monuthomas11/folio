@@ -156,6 +156,7 @@ def _fundamentals_dict(fund: FundamentalsSnapshot | None) -> dict:
         "fifty_two_week_high": fund.fifty_two_week_high,
         "fifty_two_week_low": fund.fifty_two_week_low,
         "beta": _rounded(fund.beta),
+        "derived_fields": list(fund.derived_fields),
         "source": fund.source,
         "observed_at": fund.observed_at.isoformat() if fund.observed_at else None,
     }

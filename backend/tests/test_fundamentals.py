@@ -130,6 +130,66 @@ def test_build_snapshot_falls_back_to_ps_ratio_when_shares_missing():
     assert snapshot.market_cap == pytest.approx(2500.0)
 
 
+def test_build_snapshot_prefers_operating_revenue_alias():
+    timeseries = _timeseries(
+        ("annualOperatingRevenue", [800.0]),
+        ("annualTotalRevenue", [1000.0]),
+        ("annualNetIncome", [100.0]),
+    )
+    snapshot = build_snapshot("XYZ", None, _chart({}), timeseries)
+    assert snapshot is not None
+    assert snapshot.net_profit_margin == pytest.approx(0.125)
+
+
+def test_build_snapshot_derives_valuation_for_banks():
+    timeseries = _timeseries(
+        ("annualOrdinarySharesNumber", [1000.0]),
+        ("annualOperatingRevenue", [500.0]),
+        ("annualNetIncome", [100.0]),
+        ("annualStockholdersEquity", [400.0]),
+    )
+    snapshot = build_snapshot(
+        "HDFCBANK", None, _chart({"regularMarketPrice": 20.0, "currency": "INR"}), timeseries
+    )
+    assert snapshot is not None
+    assert snapshot.market_cap == pytest.approx(20_000.0)
+    assert snapshot.pe_trailing == pytest.approx(200.0)
+    assert snapshot.pb == pytest.approx(50.0)
+    assert snapshot.net_profit_margin == pytest.approx(0.2)
+    assert snapshot.operating_margin is None
+    assert snapshot.ev_to_ebitda is None
+    assert set(snapshot.derived_fields) == {"pe_trailing", "pb"}
+
+
+def test_build_snapshot_derives_ev_to_ebitda_from_normalized_ebitda():
+    timeseries = _timeseries(
+        ("annualOrdinarySharesNumber", [1000.0]),
+        ("annualNormalizedEBITDA", [200.0]),
+        ("annualTotalDebt", [100.0]),
+        ("annualCashAndCashEquivalents", [50.0]),
+    )
+    snapshot = build_snapshot("XYZ", None, _chart({"regularMarketPrice": 10.0}), timeseries)
+    assert snapshot is not None
+    assert snapshot.market_cap == pytest.approx(10_000.0)
+    assert snapshot.ev_to_ebitda == pytest.approx(50.25)
+    assert "ev_to_ebitda" in snapshot.derived_fields
+
+
+def test_build_snapshot_uses_reported_ratios_when_present():
+    timeseries = _timeseries(
+        ("annualPeRatio", [18.0]),
+        ("annualPbRatio", [3.0]),
+        ("annualNetIncome", [100.0]),
+        ("annualStockholdersEquity", [400.0]),
+        ("annualOrdinarySharesNumber", [1000.0]),
+    )
+    snapshot = build_snapshot("XYZ", None, _chart({"regularMarketPrice": 20.0}), timeseries)
+    assert snapshot is not None
+    assert snapshot.pe_trailing == pytest.approx(18.0)
+    assert snapshot.pb == pytest.approx(3.0)
+    assert snapshot.derived_fields == []
+
+
 def test_build_snapshot_computes_trailing_dividend_yield():
     chart = _chart({"regularMarketPrice": 100.0, "currency": "INR"})
     chart["chart"]["result"][0]["events"] = {

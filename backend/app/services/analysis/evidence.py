@@ -271,6 +271,18 @@ def build_technical_evidence(builder: EvidenceBuilder, tech) -> dict | None:
     return tech.model_dump(exclude={"symbol", "insufficient_data"}, exclude_none=False)
 
 
+_DERIVED_LABELS = {
+    "Trailing P/E": "pe_trailing",
+    "P/B": "pb",
+    "EV/EBITDA": "ev_to_ebitda",
+}
+
+
+def _derived_field_set(fund) -> set[str]:
+    fields = getattr(fund, "derived_fields", None) or []
+    return set(fields)
+
+
 def build_fundamental_evidence(builder: EvidenceBuilder, fund):
     if fund is None:
         builder.add(
@@ -311,7 +323,19 @@ def build_fundamental_evidence(builder: EvidenceBuilder, fund):
         ("Beta", fund.beta, None, "MEDIUM"),
     ]
     for label, value, unit, confidence in rows:
-        builder.add("fundamental", label, value, src, observed, unit=unit, confidence=confidence)
+        note = None
+        if _DERIVED_LABELS.get(label) in _derived_field_set(fund):
+            note = "Derived from annual statements"
+        builder.add(
+            "fundamental",
+            label,
+            value,
+            src,
+            observed,
+            unit=unit,
+            confidence=confidence,
+            note=note,
+        )
     return fund.model_dump(exclude={"symbol"}, exclude_none=False)
 
 

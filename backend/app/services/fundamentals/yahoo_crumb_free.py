@@ -25,9 +25,11 @@ _TIMESERIES_TYPES = (
     "annualPbRatio",
     "annualPsRatio",
     "trailingEnterprisesValueEBITDARatio",
+    "annualOperatingRevenue",
     "annualTotalRevenue",
     "annualOperatingIncome",
     "annualNetIncome",
+    "annualNormalizedEBITDA",
     "annualEBITDA",
     "annualStockholdersEquity",
     "annualTotalDebt",
@@ -86,6 +88,16 @@ def _growth(values: list[float] | None) -> float | None:
     if latest is None or prior is None or prior == 0:
         return None
     return latest / prior - 1.0
+
+
+def _first_series(
+    series: dict[str, list[float]], *keys: str
+) -> list[float] | None:
+    for key in keys:
+        values = series.get(key)
+        if values:
+            return values
+    return None
 
 
 def parse_timeseries(payload: dict | None) -> dict[str, list[float]]:
@@ -184,7 +196,14 @@ def build_snapshot(
         else None
     )
     shares = _latest(series.get("annualOrdinarySharesNumber"))
-    revenue = _latest(series.get("annualTotalRevenue"))
+    revenue_series = _first_series(
+        series, "annualOperatingRevenue", "annualTotalRevenue"
+    )
+    ebitda_series = _first_series(
+        series, "annualNormalizedEBITDA", "annualEBITDA"
+    )
+    revenue = _latest(revenue_series)
+    ebitda = _latest(ebitda_series)
     ps_ratio = _latest(series.get("annualPsRatio"))
     if price is not None and shares is not None:
         market_cap = price * shares
@@ -203,6 +222,21 @@ def build_snapshot(
     current_assets = _latest(series.get("annualCurrentAssets"))
     current_liabilities = _latest(series.get("annualCurrentLiabilities"))
 
+    derived: list[str] = []
+    pe_trailing = _latest(series.get("annualPeRatio"))
+    if pe_trailing is None and market_cap is not None and net_income and net_income > 0:
+        pe_trailing = market_cap / net_income
+        derived.append("pe_trailing")
+    pb = _latest(series.get("annualPbRatio"))
+    if pb is None and market_cap is not None and equity and equity > 0:
+        pb = market_cap / equity
+        derived.append("pb")
+    ev_to_ebitda = _latest(series.get("trailingEnterprisesValueEBITDARatio"))
+    if ev_to_ebitda is None and market_cap is not None and ebitda and ebitda > 0:
+        enterprise_value = market_cap + (total_debt or 0.0) - (total_cash or 0.0)
+        ev_to_ebitda = enterprise_value / ebitda
+        derived.append("ev_to_ebitda")
+
     return FundamentalsSnapshot(
         symbol=symbol.strip().upper(),
         company_name=name,
@@ -210,16 +244,16 @@ def build_snapshot(
         industry=industry,
         market_cap=market_cap,
         currency=currency,
-        pe_trailing=_latest(series.get("annualPeRatio")),
+        pe_trailing=pe_trailing,
         pe_forward=None,
-        pb=_latest(series.get("annualPbRatio")),
-        ev_to_ebitda=_latest(series.get("trailingEnterprisesValueEBITDARatio")),
+        pb=pb,
+        ev_to_ebitda=ev_to_ebitda,
         dividend_yield=dividend_yield,
         peg=None,
         roe=_ratio(net_income, equity),
         net_profit_margin=_ratio(net_income, revenue),
         operating_margin=_ratio(operating_income, revenue),
-        revenue_growth=_growth(series.get("annualTotalRevenue")),
+        revenue_growth=_growth(revenue_series),
         earnings_growth=_growth(series.get("annualNetIncome")),
         debt_to_equity=_ratio(total_debt, equity),
         current_ratio=_ratio(current_assets, current_liabilities),
@@ -230,6 +264,7 @@ def build_snapshot(
         fifty_two_week_high=_num(meta.get("fiftyTwoWeekHigh")),
         fifty_two_week_low=_num(meta.get("fiftyTwoWeekLow")),
         beta=None,
+        derived_fields=derived,
         source="yahoo",
         observed_at=datetime.now(timezone.utc),
     )

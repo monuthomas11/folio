@@ -138,6 +138,18 @@ def test_single_holding_always_concentration_flagged():
     assert "PORTFOLIO_CONCENTRATION" in quality.gates
 
 
+def test_derived_valuation_rows_are_noted():
+    holding = _holding()
+    fund = _fund(ev_to_ebitda=12.0, derived_fields=["pe_trailing", "pb"])
+    _, builder, _ = build_evidence_pack(
+        holding, [holding], _tech(), fund, _profile()
+    )
+    by_label = {item.label: item for item in builder.items}
+    assert by_label["Trailing P/E"].note == "Derived from annual statements"
+    assert by_label["P/B"].note == "Derived from annual statements"
+    assert by_label["EV/EBITDA"].note is None
+
+
 def test_missing_fundamentals_triggers_low_confidence():
     holding = _holding()
     _, _, quality = build_evidence_pack(
