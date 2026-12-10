@@ -13,6 +13,7 @@ interface AnalyzeButtonProps {
   watchlistItemId?: string;
   disabled?: boolean;
   autoResume?: boolean;
+  onStart?: () => void;
   onComplete: (run: AnalysisRunDetail) => void;
   onError?: (message: string) => void;
   onCancelled?: () => void;
@@ -52,6 +53,7 @@ export function AnalyzeButton({
   watchlistItemId,
   disabled,
   autoResume = true,
+  onStart,
   onComplete,
   onError,
   onCancelled,
@@ -62,10 +64,10 @@ export function AnalyzeButton({
   const [cancelling, setCancelling] = useState(false);
   const busy = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
-  const callbacks = useRef({ onComplete, onError, onCancelled });
+  const callbacks = useRef({ onStart, onComplete, onError, onCancelled });
 
   useEffect(() => {
-    callbacks.current = { onComplete, onError, onCancelled };
+    callbacks.current = { onStart, onComplete, onError, onCancelled };
   });
 
   const follow = useCallback(async (runId: string, controller: AbortController) => {
@@ -100,7 +102,7 @@ export function AnalyzeButton({
   }, []);
 
   useEffect(() => {
-    if (!autoResume) return;
+    if (!autoResume || busy.current) return;
     let mounted = true;
     const controller = new AbortController();
     const resume = async () => {
@@ -134,6 +136,7 @@ export function AnalyzeButton({
   const handleClick = async () => {
     if (busy.current) return;
     busy.current = true;
+    callbacks.current.onStart?.();
     setRunning(true);
     setStatus({ status: "CREATED", stage: null, errorMessage: null });
     const controller = new AbortController();

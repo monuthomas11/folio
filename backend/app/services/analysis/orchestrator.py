@@ -559,6 +559,73 @@ async def run_watchlist_analysis(
         ctx.finish("FAILED", f"Analysis failed: {exc}")
 
 
+async def run_watchlist_batch_analysis(session_factory, run_id: uuid.UUID) -> None:
+    try:
+        provider = PROVIDER_FACTORY()
+    except Exception as exc:
+        with session_factory() as session:
+            run = session.get(models.AnalysisRun, run_id)
+            if run is not None:
+                run.status = "FAILED"
+                run.stage = None
+                run.error_message = f"LLM provider misconfigured: {exc}"
+                run.completed_at = _now()
+                session.commit()
+        return
+    ctx = _RunContext(session_factory, run_id, provider)
+
+    with session_factory() as session:
+        run = session.get(models.AnalysisRun, run_id)
+        if run is None or run.status not in ACTIVE_STATUSES:
+            return
+        if run.kind != "watchlist":
+            run.status = "FAILED"
+            run.stage = None
+            run.error_message = "Invalid analysis run kind"
+            run.completed_at = _now()
+            session.commit()
+            return
+        targets = [
+            (item.id, item.symbol)
+            for item in session.scalars(
+                select(models.WatchlistItem)
+                .where(models.WatchlistItem.user_id == run.user_id)
+                .order_by(models.WatchlistItem.created_at)
+            ).all()
+        ]
+        if not targets:
+            ctx.finish("FAILED", "No watchlist items to analyze")
+            return
+        user_id = run.user_id
+        _get_or_create_profile(session, user_id)
+        run.status = "RUNNING"
+        run.started_at = _now()
+        session.commit()
+
+    try:
+        ctx.set_stage("FETCHING_MARKET_DATA")
+        data = await _fetch_symbols(list(dict.fromkeys(symbol for _, symbol in targets)))
+
+        with session_factory() as session:
+            for item_id, symbol in targets:
+                item = session.get(models.WatchlistItem, item_id)
+                if item is not None and item.user_id == user_id:
+                    _apply_watchlist_ltp(session, item, data[symbol][0])
+            session.commit()
+
+        errors = await _analyze_watchlist_items(ctx, session_factory, targets, data)
+    except RunCancelled:
+        return
+    except Exception as exc:
+        ctx.finish("FAILED", f"Watchlist analysis failed: {exc}")
+        return
+
+    if errors:
+        ctx.finish("PARTIAL_COMPLETION", "; ".join(errors)[:2000])
+    else:
+        ctx.finish("COMPLETED")
+
+
 async def run_portfolio_analysis(
     session_factory, run_id: uuid.UUID
 ) -> None:
@@ -709,6 +776,50 @@ async def _analyze_holdings(
     if cancelled:
         raise RunCancelled()
     return rating_map, errors
+
+
+async def _analyze_watchlist_items(
+    ctx: _RunContext,
+    session_factory,
+    targets: list[tuple[uuid.UUID, str]],
+    data: dict[str, _SymbolData],
+) -> list[str]:
+    semaphore = asyncio.Semaphore(settings.analysis_workers)
+    errors: list[str] = []
+    done = 0
+    cancelled = False
+
+    def report_progress() -> None:
+        ctx.set_stage(f"ANALYZING_STOCK {done}/{len(targets)}")
+
+    async def _analyze(item_id: uuid.UUID, symbol: str) -> None:
+        nonlocal done, cancelled
+        async with semaphore:
+            if cancelled:
+                return
+            try:
+                await _analyze_watchlist_item(
+                    ctx,
+                    session_factory,
+                    item_id,
+                    data[symbol],
+                    lambda _stage: report_progress(),
+                )
+            except RunCancelled:
+                cancelled = True
+                return
+            except Exception as exc:
+                errors.append(f"{symbol}: {exc}")
+            done += 1
+            try:
+                report_progress()
+            except RunCancelled:
+                cancelled = True
+
+    await asyncio.gather(*(_analyze(item_id, symbol) for item_id, symbol in targets))
+    if cancelled:
+        raise RunCancelled()
+    return errors
 
 
 def _build_portfolio_pack(

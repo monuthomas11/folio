@@ -577,6 +577,24 @@ def test_watchlist_analysis_flow(client):
     assert latest["recommendations"][0]["rating"] in ("KEEP", "REMOVE")
 
 
+def test_watchlist_batch_analysis_flow(client):
+    token = _register(client)
+    headers = auth_headers(token)
+    _create_watchlist(client, headers, symbol="INFY")
+    _create_watchlist(client, headers, symbol="TCS")
+
+    r = client.post("/analysis/watchlist/all", headers=headers)
+    assert r.status_code == 202
+    run = _poll_run(client, headers, r.json()["runId"])
+
+    assert run["status"] == "COMPLETED"
+    assert run["kind"] == "watchlist"
+    assert len(run["recommendationIds"]) == 2
+
+    latest = client.get("/analysis/latest/watchlist", headers=headers).json()
+    assert {rec["symbol"] for rec in latest["recommendations"]} == {"INFY", "TCS"}
+
+
 def test_watchlist_recommendation_is_updated_in_place(client):
     token = _register(client)
     headers = auth_headers(token)

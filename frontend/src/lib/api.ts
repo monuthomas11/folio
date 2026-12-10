@@ -231,6 +231,12 @@ export const api = {
     });
   },
 
+  async startWatchlistBatchAnalysis(): Promise<{ runId: string }> {
+    return request<{ runId: string }>("/analysis/watchlist/all", {
+      method: "POST",
+    });
+  },
+
   async getAnalysisRun(runId: string): Promise<AnalysisRunDetail> {
     return request<AnalysisRunDetail>(`/analysis/${runId}`);
   },

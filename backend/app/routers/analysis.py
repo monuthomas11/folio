@@ -13,6 +13,7 @@ from ..security import get_current_user
 from ..services.analysis.orchestrator import (
     run_holding_analysis,
     run_portfolio_analysis,
+    run_watchlist_batch_analysis,
     run_watchlist_analysis,
 )
 from ..services.analysis.chat import (
@@ -308,6 +309,33 @@ def start_holding_analysis(
     db.refresh(run)
 
     background_tasks.add_task(run_holding_analysis, SessionLocal, run.id, holding.id)
+    return schemas.StartedRunOut(run_id=run.id)
+
+
+@router.post(
+    "/watchlist/all", response_model=schemas.StartedRunOut, status_code=202
+)
+def start_watchlist_batch_analysis(
+    background_tasks: BackgroundTasks,
+    user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _guard_new_run(db, user, "watchlist")
+    provider_id, model_name = _provider_meta()
+
+    run = models.AnalysisRun(
+        user_id=user.id,
+        kind="watchlist",
+        status="CREATED",
+        provider=provider_id,
+        model_name=model_name,
+        prompt_version="v1",
+    )
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+
+    background_tasks.add_task(run_watchlist_batch_analysis, SessionLocal, run.id)
     return schemas.StartedRunOut(run_id=run.id)
 
 

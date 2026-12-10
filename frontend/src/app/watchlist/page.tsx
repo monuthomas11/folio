@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { AppShell } from "@/components/layout/app-shell";
 import { WatchlistForm } from "@/components/watchlist/watchlist-form";
@@ -9,7 +9,7 @@ import { WatchlistRecommendation } from "@/components/analysis/watchlist-recomme
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { IconActivity, IconArrowRight, IconPencil, IconRefresh, IconTrash } from "@/components/icons";
-import { api } from "@/lib/api";
+import { api, pollRun, type RunStatus } from "@/lib/api";
 import { formatPrice, formatTime } from "@/lib/format";
 import type { PortfolioAlert, Recommendation, WatchlistInput, WatchlistItem, WatchlistLevelKind } from "@/lib/types";
 import styles from "./page.module.css";
@@ -42,8 +42,13 @@ export default function WatchlistPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshingSymbols, setRefreshingSymbols] = useState<Set<string>>(new Set());
+  const [batchRunning, setBatchRunning] = useState(false);
+  const [batchStatus, setBatchStatus] = useState<RunStatus | null>(null);
+  const [cancellingBatch, setCancellingBatch] = useState(false);
   const [activeItemId, setActiveItemId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const batchBusy = useRef(false);
+  const batchAbortRef = useRef<AbortController | null>(null);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -72,20 +77,58 @@ export default function WatchlistPage() {
     }
   }, []);
 
+  const followBatch = useCallback(async (runId: string, controller: AbortController) => {
+    setBatchRunning(true);
+    try {
+      const run = await pollRun(runId, setBatchStatus, 1800000, 2000, controller.signal);
+      if (controller.signal.aborted) return;
+      if (run.status === "FAILED") {
+        setError(run.errorMessage ?? "Watchlist analysis failed.");
+      } else {
+        if (run.status === "PARTIAL_COMPLETION" && run.errorMessage) {
+          setError(`Some ideas could not be analyzed: ${run.errorMessage}`);
+        }
+        await loadRecs();
+      }
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setError(err instanceof Error ? err.message : "Watchlist analysis failed.");
+      }
+    } finally {
+      if (batchAbortRef.current === controller) {
+        batchBusy.current = false;
+        batchAbortRef.current = null;
+        setBatchRunning(false);
+        setBatchStatus(null);
+      }
+    }
+  }, [loadRecs]);
+
   useEffect(() => { void load(); void loadRecs(); }, [load, loadRecs]);
 
   useEffect(() => {
+    let mounted = true;
+    const controller = new AbortController();
     api
       .getActiveRun()
-      .then((run) => {
-        if (run && (run.status === "CREATED" || run.status === "RUNNING") && run.watchlistItemId) {
+      .then(async (run) => {
+        if (!mounted || !run || (run.status !== "CREATED" && run.status !== "RUNNING")) return;
+        if (run.kind === "watchlist" && run.watchlistItemId == null) {
+          batchBusy.current = true;
+          batchAbortRef.current = controller;
+          await followBatch(run.id, controller);
+        } else if (run.kind === "watchlist" && run.watchlistItemId) {
           setActiveItemId(run.watchlistItemId);
         }
       })
       .catch(() => {
         // Active run lookup is best-effort.
       });
-  }, []);
+    return () => {
+      mounted = false;
+      controller.abort();
+    };
+  }, [followBatch]);
 
   const save = useCallback(async (input: WatchlistInput) => { await api.addWatchlistItem(input); await load(true); }, [load]);
   const update = useCallback(async (id: string, input: WatchlistInput) => { await api.updateWatchlistItem(id, input); setEditing(null); await load(true); }, [load]);
@@ -104,6 +147,44 @@ export default function WatchlistPage() {
     finally { setRefreshingSymbols((prev) => { const next = new Set(prev); next.delete(symbol); return next; }); }
   };
 
+  const analyzeAll = async () => {
+    if (batchBusy.current || activeItemId) return;
+    batchBusy.current = true;
+    setBatchRunning(true);
+    setBatchStatus({ status: "CREATED", stage: null, errorMessage: null });
+    setError(null);
+    const controller = new AbortController();
+    batchAbortRef.current = controller;
+    try {
+      const started = await api.startWatchlistBatchAnalysis();
+      await followBatch(started.runId, controller);
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setError(err instanceof Error ? err.message : "Watchlist analysis failed to start.");
+      }
+      if (batchAbortRef.current === controller) {
+        batchBusy.current = false;
+        batchAbortRef.current = null;
+        setBatchRunning(false);
+        setBatchStatus(null);
+      }
+    }
+  };
+
+  const cancelBatch = async () => {
+    const controller = batchAbortRef.current;
+    if (!controller) return;
+    controller.abort();
+    setCancellingBatch(true);
+    try {
+      await api.cancelActiveRun();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not cancel watchlist analysis.");
+    } finally {
+      setCancellingBatch(false);
+    }
+  };
+
   const remove = async (item: WatchlistItem) => {
     if (!window.confirm(`Remove ${item.symbol} from your watchlist? Its saved alerts will also be removed.`)) return;
     try { await api.deleteWatchlistItem(item.id); if (editing?.id === item.id) setEditing(null); await load(true); }
@@ -112,6 +193,7 @@ export default function WatchlistPage() {
 
   const activeAlerts = alerts.filter((alert) => !alert.dismissed).length;
   const alertSymbols = useMemo(() => new Set(alerts.filter((alert) => alert.watchlistItemId).map((alert) => alert.watchlistItemId)), [alerts]);
+  const batchProgress = /^ANALYZING_STOCK (\d+)\/(\d+)$/.exec(batchStatus?.stage ?? "");
 
   return (
     <AppShell activeAlertCount={activeAlerts}>
@@ -121,9 +203,29 @@ export default function WatchlistPage() {
           <h1 className={styles.pageTitle}>Watchlist</h1>
           <p className={styles.pageSubtitle}>Track ideas, entry zones, and the levels that matter.</p>
         </div>
-        <Button variant="secondary" onClick={() => void refreshAll()} loading={refreshing} disabled={loading || items.length === 0}>
-          {!refreshing && <IconRefresh width={15} height={15} />}{refreshing ? "Refreshing" : "Refresh prices"}
-        </Button>
+        <div className={styles.headerActions}>
+          <Button
+            onClick={() => void analyzeAll()}
+            loading={batchRunning && !cancellingBatch}
+            disabled={loading || items.length === 0 || batchRunning || activeItemId !== null}
+          >
+            {!batchRunning && "Analyze all"}
+            {batchRunning && (batchProgress ? `Analyzing ${batchProgress[1]} of ${batchProgress[2]}` : "Preparing analysis")}
+          </Button>
+          {batchRunning && (
+            <Button variant="secondary" onClick={() => void cancelBatch()} loading={cancellingBatch}>
+              Cancel
+            </Button>
+          )}
+          <Button
+            variant="secondary"
+            onClick={() => void refreshAll()}
+            loading={refreshing}
+            disabled={loading || items.length === 0 || batchRunning}
+          >
+            {!refreshing && <IconRefresh width={15} height={15} />}{refreshing ? "Refreshing" : "Refresh prices"}
+          </Button>
+        </div>
       </header>
 
       {error && <div className={styles.error} role="alert"><span>{error}</span><button type="button" className={styles.retry} onClick={() => void load()}>Retry</button></div>}
@@ -148,9 +250,9 @@ export default function WatchlistPage() {
                   <strong className={`num ${styles.priceValue}`}>{item.currentLtp == null ? "—" : formatPrice(item.currentLtp)}</strong>
                 </div>
                 <div className={styles.cardActions}>
-                  <Button variant="ghost" size="sm" onClick={() => setEditing(item)}><IconPencil width={14} height={14} />Edit</Button>
-                  <Button variant="ghost" size="sm" onClick={() => void refreshSymbol(item.symbol)} loading={refreshingItem}>{!refreshingItem && <IconRefresh width={14} height={14} />}{refreshingItem ? "Fetching" : "Fetch"}</Button>
-                  <Button variant="ghost" size="sm" className={styles.delete} onClick={() => void remove(item)}><IconTrash width={14} height={14} />Remove</Button>
+                  <Button variant="ghost" size="sm" onClick={() => setEditing(item)} disabled={batchRunning}><IconPencil width={14} height={14} />Edit</Button>
+                  <Button variant="ghost" size="sm" onClick={() => void refreshSymbol(item.symbol)} loading={refreshingItem} disabled={batchRunning}>{!refreshingItem && <IconRefresh width={14} height={14} />}{refreshingItem ? "Fetching" : "Fetch"}</Button>
+                  <Button variant="ghost" size="sm" className={styles.delete} onClick={() => void remove(item)} disabled={batchRunning}><IconTrash width={14} height={14} />Remove</Button>
                 </div>
               </div>
               {item.notes && <p className={styles.notes}>{item.notes}</p>}
@@ -163,8 +265,11 @@ export default function WatchlistPage() {
                   kind="watchlist"
                   watchlistItemId={item.id}
                   autoResume={activeItemId === item.id}
-                  onComplete={() => void loadRecs()}
-                  onError={(message) => setError(message)}
+                  disabled={batchRunning || activeItemId !== null}
+                  onStart={() => setActiveItemId(item.id)}
+                  onComplete={() => { setActiveItemId(null); void loadRecs(); }}
+                  onError={(message) => { setActiveItemId(null); setError(message); }}
+                  onCancelled={() => setActiveItemId(null)}
                 />
               </div>
               {recs[item.id] && <WatchlistRecommendation rec={recs[item.id]} />}

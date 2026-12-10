@@ -1,4 +1,5 @@
 .pageHeader { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-8); }
+.headerActions { display: flex; align-items: center; gap: var(--space-2); }
 .overline { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-2); color: var(--muted); font-size: var(--text-2xs); font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
 .overlineDot { width: 6px; height: 6px; border-radius: var(--radius-full); background: var(--primary); }
 .pageTitle { color: var(--ink-strong); font-size: var(--text-2xl); font-weight: 700; letter-spacing: -.02em; line-height: 1.15; }
@@ -49,6 +50,16 @@
   }
 
   .pageHeader > button {
+    width: 100%;
+  }
+
+  .headerActions {
+    align-items: stretch;
+    flex-direction: column;
+    width: 100%;
+  }
+
+  .headerActions > button {
     width: 100%;
   }
 
