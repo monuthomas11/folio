@@ -21,7 +21,7 @@ export function KpiCard({ label, value, sub, accent = "default", loading }: KpiC
         <span className={styles.marker} aria-hidden />
       </span>
       {loading ? (
-        <Skeleton width="9rem" height="2rem" radius="var(--radius-md)" className={styles.skel} />
+        <Skeleton width="6rem" height="1.4rem" radius="var(--radius-md)" className={styles.skel} />
       ) : (
         <span className={`${styles.value} num`}>
           {value}
@@ -33,7 +33,7 @@ export function KpiCard({ label, value, sub, accent = "default", loading }: KpiC
         </span>
       )}
       {loading ? (
-        <Skeleton width="6rem" height="0.9rem" />
+        <Skeleton width="5rem" height="0.9rem" />
       ) : (
         sub && <div className={styles.sub}>{sub}</div>
       )}
