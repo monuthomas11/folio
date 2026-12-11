@@ -145,6 +145,29 @@ export default function DashboardPage() {
           loading={loading}
         />
         <KpiCard
+          label="1D change"
+          value={
+            summary && summary.dayChangeCount > 0
+              ? formatSignedINR(summary.dayChange)
+              : "—"
+          }
+          sub={
+            summary && summary.dayChangeCount > 0
+              ? `${formatSigned(summary.dayChangePct)} today`
+              : "Refresh prices first"
+          }
+          accent={
+            summary && summary.dayChangeCount > 0
+              ? summary.dayChange > 0
+                ? "gain"
+                : summary.dayChange < 0
+                  ? "loss"
+                  : "default"
+              : "default"
+          }
+          loading={loading}
+        />
+        <KpiCard
           label="In profit"
           value={
             loading

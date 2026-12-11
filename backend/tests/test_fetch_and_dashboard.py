@@ -161,3 +161,32 @@ def test_dashboard_snapshot(client, monkeypatch):
     assert len(body["holdings"]) == 2
     assert len(body["alerts"]) == 1
     assert body["alerts"][0]["kind"] == "sl-hit"
+    assert body["summary"]["dayChange"] == 0.0
+    assert body["summary"]["dayChangePct"] == 0.0
+    assert body["summary"]["dayChangeCount"] == 0
+
+
+def test_dashboard_day_change(client, monkeypatch):
+    prices = {"RELIANCE": 110.0, "TITAN": 90.0, "TCS": 132.0}
+    changes = {"RELIANCE": 10.0, "TITAN": -10.0, "TCS": 20.0}
+    monkeypatch.setattr(
+        holdings_router,
+        "fetch_price_data",
+        lambda symbols: (prices, changes, {}),
+    )
+    monkeypatch.setattr(holdings_router, "fetch_sector", lambda symbol: None)
+    token = _register(client, "daychange@test.com")
+    headers = auth_headers(token)
+    _create(client, token, "RELIANCE", 100.0, quantity=10)
+    _create(client, token, "TITAN", 100.0, quantity=10)
+    _create(client, token, "TCS", 120.0, quantity=4)
+    _create(client, token, "INFY", 100.0, quantity=5)
+
+    client.post("/holdings/fetch-all", headers=headers)
+
+    r = client.get("/dashboard", headers=headers)
+    assert r.status_code == 200
+    summary = r.json()["summary"]
+    assert summary["dayChange"] == 88.0
+    assert summary["dayChangePct"] == 3.61
+    assert summary["dayChangeCount"] == 3

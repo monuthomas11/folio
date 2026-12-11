@@ -92,6 +92,9 @@ export interface PortfolioSummary {
   realizedCostBasis: number;
   realizedProceeds: number;
   closedTradeCount: number;
+  dayChange: number;
+  dayChangePct: number;
+  dayChangeCount: number;
 }
 
 export interface PortfolioSnapshot {

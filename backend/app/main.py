@@ -257,6 +257,9 @@ def create_app() -> FastAPI:
         holding_count = len(holdings)
         gainers = 0
         losers = 0
+        day_change = 0.0
+        day_change_previous = 0.0
+        day_change_count = 0
         for h in holdings:
             if h.current_ltp is None:
                 continue
@@ -268,9 +271,19 @@ def create_app() -> FastAPI:
                 gainers += 1
             else:
                 losers += 1
+            if h.one_day_change_pct is not None and h.one_day_change_pct != -100:
+                ltp = float(h.current_ltp)
+                change_pct = float(h.one_day_change_pct)
+                previous = ltp / (1 + change_pct / 100)
+                day_change += value - float(h.quantity) * previous
+                day_change_previous += float(h.quantity) * previous
+                day_change_count += 1
 
         total_pnl = portfolio_value - invested
         total_pnl_pct = (total_pnl / invested * 100) if invested > 0 else 0.0
+        day_change_pct = (
+            day_change / day_change_previous * 100 if day_change_previous > 0 else 0.0
+        )
         realized_cost_basis = sum(float(exit.cost_basis) for exit in realized_exits)
         realized_proceeds = sum(float(exit.proceeds) for exit in realized_exits)
         realized_pnl = realized_proceeds - realized_cost_basis
@@ -295,6 +308,9 @@ def create_app() -> FastAPI:
                 realized_cost_basis=round(realized_cost_basis, 2),
                 realized_proceeds=round(realized_proceeds, 2),
                 closed_trade_count=len(realized_exits),
+                day_change=round(day_change, 2),
+                day_change_pct=round(day_change_pct, 2),
+                day_change_count=day_change_count,
             ),
             holdings=holdings,
             alerts=sorted(

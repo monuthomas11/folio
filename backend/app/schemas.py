@@ -347,6 +347,9 @@ class SummaryOut(APIModel):
     realized_cost_basis: float
     realized_proceeds: float
     closed_trade_count: int
+    day_change: float
+    day_change_pct: float
+    day_change_count: int
 
 
 class SnapshotOut(APIModel):
